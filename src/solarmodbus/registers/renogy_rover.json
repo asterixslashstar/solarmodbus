@@ -1,0 +1,63 @@
+{
+  "id": "renogy_rover",
+  "manufacturer": "Renogy",
+  "model": "Rover 20A",
+  "serial": {
+    "baudrate": 9600,
+    "bytesize": 8,
+    "parity": "N",
+    "stopbits": 1,
+    "timeout": 1.0,
+    "slave": 1
+  },
+  "blocks": [
+    { "start": "0x0100", "count": "0x11", "function": 3 }
+  ],
+  "probe_registers": ["0x0100", "0x1402", "0x000C"],
+  "min_poll_interval": 10.0,
+  "notes": "Map transcribed from rosswarren/renogymodbus (last push 2023-02-01), which was tested on a Rover Elite, not a Rover 20A. Treat every row as a hypothesis until confirmed with `solarmodbus read`/`raw` on your unit, then record the confirmed map in the repo-root registers/ directory and docs/CONFIRMED-MAP.md. Rover 40A units are reported to freeze under sub-3s polling (upstream issue #3), hence the 10 s floor and the single batched block.",
+  "registers": [
+    { "key": "battery_soc", "address": "0x0100", "unit": "%", "device_class": "battery" },
+    { "key": "battery_voltage", "address": "0x0101", "scale": 10, "unit": "V", "device_class": "voltage" },
+    {
+      "key": "battery_current",
+      "address": "0x0102",
+      "scale": 100,
+      "unit": "A",
+      "device_class": "current",
+      "signed": true,
+      "unverified": true,
+      "note": "Missing from the reference library (upstream issue #3 calls it out explicitly). 0x0102 is a candidate only - confirm value, scale and sign on the bench."
+    },
+    {
+      "key": "battery_temperature",
+      "address": "0x0103",
+      "mask": "0xFF",
+      "shift": 0,
+      "signed": true,
+      "unit": "C",
+      "device_class": "temperature",
+      "note": "Magnitude in bits 0-6, sign in bit 7."
+    },
+    {
+      "key": "controller_temperature",
+      "address": "0x0103",
+      "mask": "0xFF",
+      "shift": 8,
+      "signed": true,
+      "unit": "C",
+      "device_class": "temperature",
+      "note": "Magnitude in bits 8-14, sign in bit 15."
+    },
+    { "key": "load_voltage", "address": "0x0104", "scale": 10, "unit": "V", "device_class": "voltage" },
+    { "key": "load_current", "address": "0x0105", "scale": 100, "unit": "A", "device_class": "current" },
+    { "key": "load_power", "address": "0x0106", "unit": "W", "device_class": "power" },
+    { "key": "solar_voltage", "address": "0x0107", "scale": 10, "unit": "V", "device_class": "voltage" },
+    { "key": "solar_current", "address": "0x0108", "scale": 100, "unit": "A", "device_class": "current" },
+    { "key": "solar_power", "address": "0x0109", "unit": "W", "device_class": "power" },
+    { "key": "min_battery_voltage_today", "address": "0x010B", "scale": 10, "unit": "V", "device_class": "voltage" },
+    { "key": "max_battery_voltage_today", "address": "0x010C", "scale": 10, "unit": "V", "device_class": "voltage" },
+    { "key": "max_solar_power_today", "address": "0x010F", "unit": "W", "device_class": "power" },
+    { "key": "min_solar_power_today", "address": "0x0110", "unit": "W", "device_class": "power" }
+  ]
+}

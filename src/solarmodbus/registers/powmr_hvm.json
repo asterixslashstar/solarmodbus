@@ -1,0 +1,91 @@
+{
+  "id": "powmr_hvm",
+  "manufacturer": "PowMr",
+  "model": "HVM 2.4kW",
+  "serial": {
+    "baudrate": 2400,
+    "bytesize": 8,
+    "parity": "N",
+    "stopbits": 1,
+    "timeout": 1.0,
+    "slave": 5
+  },
+  "blocks": [
+    { "start": 4501, "count": 45, "function": 3 },
+    { "start": 4546, "count": 16, "function": 3 }
+  ],
+  "probe_registers": [4502, 4506],
+  "min_poll_interval": 10.0,
+  "notes": "Read blocks, slave 5 and 2400 8N1 taken from powmr_comm src/main.cpp: readHoldingRegisters(4501, 45) and (4546, 16). Register meanings from odya-kun/esphome-powmr-hybrid-inverter docs/registers-map.md (MIT, 2024-11). Nothing here is confirmed on your inverter, so every row is marked unverified. Note powmr_comm applies htons() to ModbusMaster's already-big-endian response buffer, so its published scaling is suspect: re-derive scale factors with `solarmodbus raw` before trusting them.",
+  "registers": [
+    { "key": "ac_voltage", "address": 4502, "scale": 10, "unit": "V", "device_class": "voltage", "unverified": true },
+    { "key": "ac_frequency", "address": 4503, "scale": 10, "unit": "Hz", "device_class": "frequency", "unverified": true },
+    { "key": "pv_voltage", "address": 4504, "scale": 10, "unit": "V", "device_class": "voltage", "unverified": true },
+    { "key": "pv_power", "address": 4505, "unit": "W", "device_class": "power", "unverified": true },
+    { "key": "battery_voltage", "address": 4506, "scale": 10, "unit": "V", "device_class": "voltage", "unverified": true },
+    { "key": "battery_soc", "address": 4507, "unit": "%", "device_class": "battery", "unverified": true },
+    { "key": "battery_charge_current", "address": 4508, "unit": "A", "device_class": "current", "unverified": true },
+    { "key": "battery_discharge_current", "address": 4509, "unit": "A", "device_class": "current", "unverified": true },
+    { "key": "load_voltage", "address": 4510, "scale": 10, "unit": "V", "device_class": "voltage", "unverified": true },
+    { "key": "load_frequency", "address": 4511, "scale": 10, "unit": "Hz", "device_class": "frequency", "unverified": true },
+    { "key": "load_power", "address": 4512, "unit": "W", "device_class": "power", "unverified": true },
+    {
+      "key": "load_percent",
+      "address": 4513,
+      "scale": 20,
+      "unit": "%",
+      "unverified": true,
+      "note": "powmr_comm divides index 12 by 20 and calls it output_load; odya-kun labels 4513 as Load VA. Resolve on hardware."
+    },
+    { "key": "error_code", "address": 4530, "unverified": true },
+    { "key": "charger_status", "address": 4555, "unverified": true, "note": "0 off, 1 idle, 2 active." }
+  ],
+  "controls": [
+    {
+      "key": "charger_source_priority",
+      "address": 5017,
+      "unverified": true,
+      "options": { "0": "Utility first", "1": "Solar first", "2": "Solar + utility", "3": "Solar only" },
+      "note": "Writes change grid/battery behaviour. Gate behind an HA advanced-settings input_boolean and log every write."
+    },
+    {
+      "key": "output_source_priority",
+      "address": 5018,
+      "unverified": true,
+      "options": { "0": "Utility first", "1": "Solar first", "2": "Battery first" }
+    },
+    {
+      "key": "max_total_charge_current",
+      "address": 5022,
+      "unit": "A",
+      "minimum": 10,
+      "maximum": 80,
+      "unverified": true
+    },
+    {
+      "key": "utility_charge_current",
+      "address": 5024,
+      "unit": "A",
+      "options": { "2": "2 A", "10": "10 A", "20": "20 A", "30": "30 A", "40": "40 A", "50": "50 A", "60": "60 A" },
+      "unverified": true
+    },
+    {
+      "key": "comeback_utility_voltage",
+      "address": 5025,
+      "scale": 2,
+      "unit": "V",
+      "unverified": true,
+      "note": "0.5 V steps."
+    },
+    {
+      "key": "comeback_battery_voltage",
+      "address": 5026,
+      "scale": 2,
+      "unit": "V",
+      "unverified": true,
+      "note": "0.5 V steps."
+    },
+    { "key": "buzzer", "address": 5002, "unverified": true, "options": { "0": "off", "1": "on" } },
+    { "key": "overload_bypass", "address": 5009, "unverified": true, "options": { "0": "off", "1": "on" } }
+  ]
+}
