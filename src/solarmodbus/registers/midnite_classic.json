@@ -1,0 +1,337 @@
+{
+  "id": "midnite_classic",
+  "manufacturer": "MidNite Solar",
+  "model": "Classic 150",
+  "serial": {
+    "baudrate": 19200,
+    "bytesize": 8,
+    "parity": "N",
+    "stopbits": 1,
+    "timeout": 1.0,
+    "slave": 10
+  },
+  "blocks": [
+    { "start": 4100, "count": 52 },
+    { "start": 4360, "count": 22 },
+    { "start": 16384, "count": 2 }
+  ],
+  "probe_registers": [4114, 4115],
+  "extra_registers": [4271, 4325],
+  "min_poll_interval": 10.0,
+  "notes": "Addresses here are ON-THE-WIRE packet addresses, which are the documented MidNite register numbers MINUS ONE. The spec says it outright: 'The main Classic address map starts at register 4101 but the packet itself sends out address 4100.' So battery voltage is documented register 4115 and appears here as 4114. Every address below is annotated with its documented register number. Provenance: MidNite Solar MODBUS Network Spec Rev C.4 (10-264-1, mirrored as classic_register_map_Rev-C5-December-8-2013.pdf). Cross-checked against three independent implementations that agree on the main block: ClassicDIY/ClassicMQTT (Python, active 2025), qcda1/ha_midnite_classic (HA integration, active 2026), jbakuwel/venus-midnite (Victron Venus OS, 2024). Serial settings from the spec: 'Default RS-232 format is Baud Rate 19.2K, No parity, 8 bits, 1 stop bit (N81)'; default slave 10 from register 4326 ClassicModbusAddr. A Classic also answers broadcast address 255 as if it were its own, so a scan will see it twice. Nothing is confirmed on your hardware, so every row is marked unverified. Two gotchas: (1) 32-bit values put the LOW word at the lower address, the opposite of the usual convention - the spec writes them as (([hi] << 16) + [lo]); the one exception is the serial number at 28673/28674, which is high-word-first and is therefore NOT modelled here. (2) Registers marked (EE) in the spec are not written to EEPROM until a Force-write-to-EEPROM command is sent to 4160/4161, so a control write here may not survive a reboot. Confirm with `solarmodbus raw 4100 44` before trusting any scale factor.",
+  "registers": [
+    {
+      "key": "unit_type",
+      "address": 4100,
+      "mask": "0x00FF",
+      "unverified": true,
+      "note": "Doc 4101 UNIT_ID, LSB. 150 = Classic 150, 200 = Classic 200, 250 = Classic 250, 251 = Classic 250 KS. Use this to confirm you are really talking to a Classic 150."
+    },
+    {
+      "key": "pcb_revision",
+      "address": 4100,
+      "mask": "0x00FF",
+      "shift": 8,
+      "unverified": true,
+      "note": "Doc 4101 UNIT_ID, MSB. Hardware revision of the PC board."
+    },
+    {
+      "key": "battery_voltage",
+      "address": 4114,
+      "scale": 10,
+      "unit": "V",
+      "device_class": "voltage",
+      "unverified": true,
+      "note": "Doc 4115 dispavgVbatt, 1-second average. Unsigned in all three reference implementations."
+    },
+    {
+      "key": "pv_voltage",
+      "address": 4115,
+      "scale": 10,
+      "unit": "V",
+      "device_class": "voltage",
+      "unverified": true,
+      "note": "Doc 4116 dispavgVpv. This is the PV terminal input voltage, not battery."
+    },
+    {
+      "key": "battery_current",
+      "address": 4116,
+      "scale": 10,
+      "unit": "A",
+      "device_class": "current",
+      "unverified": true,
+      "note": "Doc 4117 IbattDisplayS. Decoded UNSIGNED by the spec and by all three implementations, so a discharging/backfed battery reads as a large positive number; the sign lives in the NegBatCurrentF bit of info_flags. Treat as magnitude-only until confirmed on hardware."
+    },
+    {
+      "key": "energy_today",
+      "address": 4117,
+      "scale": 10,
+      "unit": "kWh",
+      "device_class": "energy",
+      "state_class": "total",
+      "unverified": true,
+      "note": "Doc 4118, energy to the battery, reset once per day at 23:59."
+    },
+    {
+      "key": "battery_power",
+      "address": 4118,
+      "unit": "W",
+      "device_class": "power",
+      "unverified": true,
+      "note": "Doc 4119 Watts, average power to the battery. No scale factor."
+    },
+    {
+      "key": "charge_stage",
+      "address": 4119,
+      "mask": "0x00FF",
+      "shift": 8,
+      "unverified": true,
+      "note": "Doc 4120 ComboChargeStage MSB. 0 resting, 3 absorb, 4 bulk MPPT, 5 float, 6 float MPPT, 7 equalize, 10 HyperVOC, 18 equalize MPPT."
+    },
+    {
+      "key": "operating_state",
+      "address": 4119,
+      "mask": "0x00FF",
+      "unverified": true,
+      "note": "Doc 4120 ComboChargeStage LSB. 0 resting, 1-2 waking/starting, 3/4/6 MPPT or regulating."
+    },
+    {
+      "key": "pv_current",
+      "address": 4120,
+      "scale": 10,
+      "unit": "A",
+      "device_class": "current",
+      "unverified": true,
+      "note": "Doc 4121 PvInputCurrent."
+    },
+    {
+      "key": "pv_voc",
+      "address": 4121,
+      "scale": 10,
+      "unit": "V",
+      "device_class": "voltage",
+      "unverified": true,
+      "note": "Doc 4122 VocLastMeasured, last measured open-circuit PV voltage."
+    },
+    {
+      "key": "daily_amp_hours",
+      "address": 4124,
+      "unit": "Ah",
+      "unverified": true,
+      "note": "Doc 4125 AmpHours, reset at 23:59."
+    },
+    {
+      "key": "lifetime_energy",
+      "address": 4125,
+      "pair": true,
+      "unit": "kWh",
+      "device_class": "energy",
+      "state_class": "total_increasing",
+      "unverified": true,
+      "note": "Doc 4126/4127. The spec gives NO scale factor, but ClassicMQTT divides by 10. Unresolved disagreement - settle it on the bench with `raw 4125 2` against a known lifetime yield."
+    },
+    {
+      "key": "lifetime_amp_hours",
+      "address": 4127,
+      "pair": true,
+      "unit": "Ah",
+      "unverified": true,
+      "note": "Doc 4128/4129 LifetimeAmpHours. Spec and all implementations agree: no scale factor."
+    },
+    {
+      "key": "info_flags",
+      "address": 4129,
+      "pair": true,
+      "unverified": true,
+      "note": "Doc 4130/4131 InfoFlagsBits. Bit 0x01 Classic over temperature, 0x02 EEPROM error, 0x08 equalize in progress, 0x200 battery temp sensor installed, 0x4000 aux1 on, 0x8000 aux2 on, 0x10000 ground fault, 0x20000 over current, 0x40000 arc fault, 0x80000 negative battery current."
+    },
+    {
+      "key": "battery_temperature",
+      "address": 4131,
+      "scale": 10,
+      "unit": "°C",
+      "device_class": "temperature",
+      "signed": true,
+      "unverified": true,
+      "note": "Doc 4132 BATTtemperature. Reads 25 C when no external sensor is installed. Signed per ClassicMQTT; the spec does not say, so confirm a sub-zero reading before relying on it."
+    },
+    {
+      "key": "fet_temperature",
+      "address": 4132,
+      "scale": 10,
+      "unit": "°C",
+      "device_class": "temperature",
+      "signed": true,
+      "unverified": true,
+      "note": "Doc 4133 FETtemperature."
+    },
+    {
+      "key": "pcb_temperature",
+      "address": 4133,
+      "scale": 10,
+      "unit": "°C",
+      "device_class": "temperature",
+      "signed": true,
+      "unverified": true,
+      "note": "Doc 4134 PCBTemperature."
+    },
+    {
+      "key": "minutes_no_power",
+      "address": 4134,
+      "unit": "min",
+      "unverified": true,
+      "note": "Doc 4135 NiteMinutesNoPwr. Counts up while there is no power, resets to 0 when there is."
+    },
+    {
+      "key": "float_time_today",
+      "address": 4137,
+      "unit": "s",
+      "unverified": true,
+      "note": "Doc 4138 FloatTimeTodaySeconds, reset at 23:59."
+    },
+    {
+      "key": "absorb_time_remaining",
+      "address": 4138,
+      "unit": "s",
+      "unverified": true,
+      "note": "Doc 4139 AbsorbTime down counter; goes to float when it reaches 0. Nominally read-only but writable - do not write it."
+    },
+    {
+      "key": "pwm_duty",
+      "address": 4140,
+      "unverified": true,
+      "note": "Doc 4141 PWM_ReadOnly, 0-1023 duty command, NOT a percentage."
+    },
+    {
+      "key": "reason_for_reset",
+      "address": 4141,
+      "unverified": true,
+      "note": "Doc 4142. Why the Classic last reset (watchdog etc)."
+    },
+    {
+      "key": "equalize_time_remaining",
+      "address": 4142,
+      "unit": "s",
+      "unverified": true,
+      "note": "Doc 4143 Equalize Time down counter."
+    },
+    {
+      "key": "battery_current_limit",
+      "address": 4147,
+      "scale": 10,
+      "unit": "A",
+      "device_class": "current",
+      "unverified": true,
+      "note": "Doc 4148, read side of the (EE) battery output current limit."
+    },
+    {
+      "key": "sliding_current_limit",
+      "address": 4151,
+      "unit": "A",
+      "device_class": "current",
+      "unverified": true,
+      "note": "Doc 4152. Effective limit after voltage/temperature derating; differs from 4148."
+    },
+    {
+      "key": "battery_current_unfiltered",
+      "address": 4271,
+      "scale": 10,
+      "unit": "A",
+      "device_class": "current",
+      "unverified": true,
+      "note": "Doc 4272 Ibatt, unfiltered/peak. Outside the main block, so it costs its own transaction; drop it if the bench sweep is too slow."
+    },
+    {
+      "key": "modbus_address",
+      "address": 4325,
+      "unverified": true,
+      "note": "Doc 4326 ClassicModbusAddr, 0-255, default 10. Reading it back after a change is the only way to confirm the change took."
+    },
+    {
+      "key": "whizbang_current",
+      "address": 4370,
+      "scale": 10,
+      "unit": "A",
+      "device_class": "current",
+      "signed": true,
+      "unverified": true,
+      "note": "Doc 4371 WzBangJrCurrent32Signed, +/-3276.7 A. Needs a Whizbang Jr shunt; reads zero without one."
+    },
+    {
+      "key": "state_of_charge",
+      "address": 4372,
+      "unit": "%",
+      "device_class": "battery",
+      "unverified": true,
+      "note": "Doc 4373 SOC. Only meaningful with a Whizbang Jr shunt installed."
+    },
+    {
+      "key": "app_version",
+      "address": 16384,
+      "unverified": true,
+      "note": "Doc 16385. Major bits 15-12, minor 11-8, release 7-4. Decode with `raw`, not as a plain number."
+    },
+    {
+      "key": "net_version",
+      "address": 16385,
+      "unverified": true,
+      "note": "Doc 16386, communications stack version, same bit layout."
+    }
+  ],
+  "controls": [
+    {
+      "key": "absorb_voltage",
+      "address": 4148,
+      "scale": 10,
+      "unit": "V",
+      "minimum": 0,
+      "maximum": 128,
+      "unverified": true,
+      "note": "Doc 4149 Absorb Set Point Voltage (EE). Wrong value overcharges the bank. Gate behind an HA advanced-settings toggle and log every write. (EE) means it is not committed to EEPROM until a Force-write-to-EEPROM command goes to 4160/4161."
+    },
+    {
+      "key": "float_voltage",
+      "address": 4149,
+      "scale": 10,
+      "unit": "V",
+      "minimum": 0,
+      "maximum": 128,
+      "unverified": true,
+      "note": "Doc 4150 Float Voltage Set Point (EE). Same EEPROM caveat."
+    },
+    {
+      "key": "equalize_voltage",
+      "address": 4150,
+      "scale": 10,
+      "unit": "V",
+      "minimum": 0,
+      "maximum": 128,
+      "unverified": true,
+      "note": "Doc 4151 Equalize Voltage Set Point (EE). Equalize is the stage most likely to cook a bank; leave this unwritten unless you mean it."
+    },
+    {
+      "key": "set_battery_current_limit",
+      "address": 4147,
+      "scale": 10,
+      "unit": "A",
+      "minimum": 0,
+      "maximum": 200,
+      "unverified": true,
+      "note": "Doc 4148 Battery output Current Limit (EE). Same EEPROM caveat. Named set_* so it does not shadow the read-only sliding limit sensor."
+    },
+    {
+      "key": "mppt_mode",
+      "address": 4163,
+      "unverified": true,
+      "options": {
+        "1": "PV_Uset",
+        "3": "Dynamic",
+        "5": "Wind track",
+        "9": "Legacy P&O",
+        "11": "Solar",
+        "13": "Hydro"
+      },
+      "note": "Doc 4164 Mppt Mode (EE), bit 0 is on/off. Setting this wrong stops charging. A Classic 150 in a solar install wants 11."
+    }
+  ]
+}

@@ -52,10 +52,41 @@ solarmodbus raw --port /dev/ttyUSB0 --driver renogy_rover --slave <N> --start 0x
 solarmodbus raw --port /dev/ttyUSB0 --driver renogy_rover --slave <N> --start 0x1402 --count 0x08
 ```
 
+## MidNite Classic 150 — charge controller (19200 8N1, slave 10)
+
+Addresses below are **wire addresses**, i.e. the number in MidNite's document
+minus one (the spec: the map "starts at register 4101 but the packet itself
+sends out address 4100"). The doc number is in each note.
+
+Slave address found by scan: `______` (default 10; a Classic also answers 255,
+so expect the same device to appear twice)
+
+```bash
+solarmodbus scan --port /dev/ttyUSB0 --driver midnite_classic
+solarmodbus raw  --port /dev/ttyUSB0 --driver midnite_classic --slave 10 --start 4100 --count 52
+```
+
+| Wire addr | Doc | Key | Scale | Expected from LCD | Confirmed? | Notes |
+|---|---|---|---|---|---|---|
+| `4100` | 4101 | unit_type | byte | **must read 150** | ☐ | The decisive check: 150 proves the map matches the hardware. 200/250/251 mean a different Classic |
+| `4114` | 4115 | battery_voltage | ÷10 | ___ V | ☐ | |
+| `4115` | 4116 | pv_voltage | ÷10 | ___ V | ☐ | Spec's own worked example: 1201 → 120.1 V |
+| `4116` | 4117 | battery_current | ÷10 | ___ A | ☐ | **Unsigned in the spec.** With the PV covered, does it read 0 or a huge number? That settles the sign convention |
+| `4118` | 4119 | battery_power | 1 | ___ W | ☐ | Should ≈ 4114 × 4116 |
+| `4119` | 4120 | charge_stage / operating_state | high byte / low byte | stage name | ☐ | 4 = bulk MPPT, 5 = float, 3 = absorb |
+| `4125`+`4126` | 4126/4127 | lifetime_energy | **1 or ÷10?** | ___ kWh | ☐ | **Unresolved disagreement.** The spec gives no scale; ClassicMQTT divides by 10. Compare against the LCD's lifetime yield |
+| `4127`+`4128` | 4128/4129 | lifetime_amp_hours | 1 | ___ Ah | ☐ | Confirms pair word order: low word at the lower address |
+| `4131` | 4132 | battery_temperature | ÷10 | ___ °C | ☐ | Reads 25 °C with no external sensor fitted — that itself is a useful confirmation |
+| `4132` | 4133 | fet_temperature | ÷10 | ___ °C | ☐ | Signed per ClassicMQTT; spec is silent |
+| `4325` | 4326 | modbus_address | 1 | should read 10 | ☐ | Read it back after any address change |
+
+Pair word order is confirmed if `lifetime_amp_hours` is a plausible number rather
+than something ~65536× too large or scrambled.
+
 ## When confirmed
 
-Copy `src/solarmodbus/registers/renogy_rover.json` to the repo-root
-`registers/renogy_rover.json`, delete the `"unverified": true` flags for rows you
+Copy the built-in map (`src/solarmodbus/registers/<driver>.json`) to the repo-root
+`registers/<driver>.json`, delete the `"unverified": true` flags for rows you
 confirmed, correct any scale factors, and run with
 `--registers-dir ./registers`. Root maps override built-ins, so the confirmed map
 wins without touching package data.
@@ -84,3 +115,8 @@ conservatism for its own sake — do not lower it during bring-up. If a freeze i
 observed, stop, note the interval, and record it here.
 
 Freeze observed at ___ s interval: ☐ yes ☐ no
+
+The Classic has no documented maximum poll rate in Rev C.4, so the 10 s floor on
+`midnite_classic` is an assumption carried over from the Rover, not a quoted
+limit. If the Classic's RS-232 port stops answering or the unit misbehaves at a
+shorter interval, record it here and raise the floor in the map.

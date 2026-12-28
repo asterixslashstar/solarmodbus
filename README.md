@@ -4,10 +4,12 @@ Modbus RTU solar device monitoring + relay control for Home Assistant.
 **Device register maps are data, not code** — adding a device means adding a JSON
 map, never editing the app.
 
-One app covers both of the systems here (a 12 V Renogy Rover over RS232 and a
-48 V PowMr inverter over RS232) because the transport, MQTT contract, discovery,
-relays, polling policy and dashboard are identical. Only the serial settings and
-the register map differ.
+One app covers all of the systems here (a 12 V Renogy Rover, a 48 V PowMr
+inverter, and a MidNite Classic 150 — all Modbus RTU over RS232) because the
+transport, MQTT contract, discovery, relays, polling policy and dashboard are
+identical. Only the serial settings and the register map differ.
+
+Shipped maps: `renogy_rover`, `powmr_hvm`, `midnite_classic`.
 
 ## Status
 
@@ -80,13 +82,33 @@ never committed. Three concrete problems this repo fixes:
 `minimalmodbus` is kept as the Modbus layer; `retrying` is not used — retry
 policy is an explicit, testable `RetryPolicy`.
 
+## MidNite Classic gotchas
+
+The Classic map is the one most likely to trip you up, so the driver records the
+reasoning in its `notes`:
+
+- **Addresses are the documented register minus one.** The spec says the map
+  "starts at register 4101 but the packet itself sends out address 4100". Every
+  row in `midnite_classic.json` names the documented number it came from.
+- **32-bit values put the low word at the lower address** — the spec writes them
+  as `(([hi] << 16) + [lo])`, the opposite of the usual convention. The serial
+  number at 28673/28674 is high-word-first and is deliberately not modelled.
+- **A Classic also answers broadcast 255** as if it were its own address, so a
+  scan sees the same device twice.
+- **`(EE)` registers are not committed to EEPROM** until a Force-write-to-EEPROM
+  command goes to 4160/4161, so a control write may not survive a reboot.
+- **Battery current at 4116 is unsigned** in the spec and in all three reference
+  implementations; the sign lives in a flag bit. Treat it as a magnitude until
+  measured.
+
 ## Layout
 
 ```
 src/solarmodbus/
   driver.py     RegisterDef / RegisterBlock / SerialSettings / ControlDef,
                 DeviceDriver protocol, DriverRegistry, JSON map loading
-  scaling.py    extract_bits / extract_signed / decode_word (pure, tested)
+  scaling.py    extract_bits / extract_signed / decode_word incl. 32-bit pairs
+                (pure, tested)
   client.py     batched reads, bounded retries, slave scan 1-255
   poller.py     poll loop, availability, backoff, relay failsafe
   discovery.py  HA MQTT discovery payloads

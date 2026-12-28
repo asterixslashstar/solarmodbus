@@ -1,8 +1,10 @@
 """Discovery payload shape and the relay failsafe.
 
-The discovery field names are asserted here rather than trusted: they follow the
-long-standing HA convention but were not re-checked against live HA docs, so a
-schema change shows up as a test failure instead of silently missing entities.
+The discovery field names are asserted here rather than trusted. The allowed-key
+sets below were checked against Home Assistant's own docs and source
+(``homeassistant/components/sensor/const.py`` for the device_class/state_class
+pairs); HA rejects an entire payload on an unknown key, so an invented field
+means zero entities appear and the failure looks like a broker problem.
 """
 
 from __future__ import annotations
@@ -12,8 +14,10 @@ from pathlib import Path
 
 import pytest
 
-from solarmodbus.config import AppConfig, DeviceConfig, load_config
+from solarmodbus.client import RetryPolicy
+from solarmodbus.config import AppConfig, DeviceConfig, MqttSettings, load_config
 from solarmodbus.discovery import build_discovery, sensor_payload
+from solarmodbus.driver import default_registry
 from solarmodbus.relays import NullBackend, RelayController
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "config.example.yaml"
@@ -121,6 +125,46 @@ def test_no_unknown_keys_in_discovery_payloads(app: AppConfig) -> None:
         for entry in payload.get("availability", []):
             bad = set(entry) - ALLOWED_AVAILABILITY_KEYS
             assert not bad, f"{topic}: unknown availability key(s) {bad}"
+
+
+def test_midnite_discovery_payloads_are_valid_and_use_cumulative_state_classes() -> None:
+    """The Classic is the only shipped map with device_class: energy.
+
+    HA accepts only total/total_increasing there, so this asserts the payloads
+    HA would actually see, not just the map.
+    """
+    driver = default_registry().get("midnite_classic")
+    mqtt = MqttSettings()
+    device = DeviceConfig(
+        device_id="classic150",
+        driver=driver,
+        port="/dev/ttyUSB0",
+        slave=10,
+        poll_interval=10,
+        name="MidNite Classic 150",
+        retry=RetryPolicy(),
+        publish_controls=True,
+    )
+    entries = build_discovery(device, mqtt)
+    assert len(entries) == len(driver.registers) + 1 + 4  # sensors + connection + numbers
+
+    for topic, payload in entries:
+        unknown = set(payload) - ALLOWED_ENTITY_KEYS
+        assert not unknown, f"{topic}: HA would reject unknown key(s) {unknown}"
+
+    by_key = {p["unique_id"]: p for _, p in entries}
+    energy = by_key["classic150-lifetime_energy"]
+    assert energy["device_class"] == "energy"
+    assert energy["state_class"] == "total_increasing"
+    assert by_key["classic150-energy_today"]["state_class"] == "total"
+    # A plain measurement must not have drifted.
+    assert by_key["classic150-battery_voltage"]["state_class"] == "measurement"
+    # Controls opted in, so the set points appear as config-category numbers.
+    absorb = by_key["classic150-absorb_voltage"]
+    assert absorb["entity_category"] == "config"
+    assert absorb["unit_of_measurement"] == "V"
+    # mppt_mode has options, so it is not published as a number.
+    assert "classic150-mppt_mode" not in by_key
 
 
 def test_entities_watch_both_device_and_process_availability(app: AppConfig) -> None:

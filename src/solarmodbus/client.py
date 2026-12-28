@@ -193,8 +193,14 @@ class DeviceClient:
             raw = result.raw.get(definition.address)
             if raw is None:
                 continue
+            high = result.raw.get(definition.address + 1) if definition.pair else None
+            if definition.pair and high is None:
+                result.failures += 1
+                high_address = hex(definition.address + 1)
+                log.warning("could not decode %s: high word %s missing", key, high_address)
+                continue
             try:
-                result.readings[key] = definition.decode(raw)
+                result.readings[key] = definition.decode(raw, high)
             except ValueError as exc:
                 result.failures += 1
                 log.warning("could not decode %s from %s: %s", key, hex(definition.address), exc)

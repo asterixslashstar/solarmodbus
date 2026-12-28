@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 
 import pytest
 
 from solarmodbus.driver import (
     DriverRegistry,
+    DriverSpec,
     RegisterBlock,
     RegisterDef,
     SerialSettings,
@@ -48,11 +50,87 @@ def test_powmr_map_uses_two_blocks_slave_5_2400():
     assert all(r.unverified for r in driver.registers)
 
 
+def test_midnite_map_uses_packet_addresses_not_documented_registers():
+    """The spec's register numbers are one higher than the wire addresses."""
+    driver = next(s for s in builtin_specs() if s.driver_id == "midnite_classic")
+    assert driver.serial.baudrate == 19200
+    assert driver.serial.slave == 10
+    # Documented register 4115 dispavgVbatt is read from packet address 4114.
+    assert driver.register_map["battery_voltage"].address == 4114
+    assert all(r.unverified for r in driver.registers)
+    # Batching matters here too: the main block is one transaction, not dozens.
+    assert RegisterBlock(start=4100, count=52, function=3) in driver.read_plan()
+
+
+def test_midnite_pair_registers_put_the_low_word_at_the_lower_address():
+    driver = next(s for s in builtin_specs() if s.driver_id == "midnite_classic")
+    definition = driver.register_map["lifetime_amp_hours"]
+    assert definition.pair
+    # Spec formula: (([4129] << 16) + [4128]) with no scale factor.
+    assert definition.decode(0x0D2F, 0x0012) == 1183023
+    energy = driver.register_map["lifetime_energy"]
+    assert energy.pair and energy.scale == 1
+
+
+def test_midnite_high_byte_fields_use_field_relative_masks():
+    """Masks are relative to the field after shifting, not to the register."""
+    driver = next(s for s in builtin_specs() if s.driver_id == "midnite_classic")
+    stage = driver.register_map["charge_stage"]
+    state = driver.register_map["operating_state"]
+    combo = (4 << 8) | 3  # bulk MPPT, regulating
+    assert stage.decode(combo) == 4
+    assert state.decode(combo) == 3
+
+
 def test_register_decode_uses_scale_and_signed():
     assert RegisterDef("v", 0x0101, scale=10).decode(126) == 12.6
     assert RegisterDef("i", 0x0102, scale=100, signed=True).decode(0xFE0C) == -5.0
     temp = RegisterDef("t", 0x0103, mask=0xFF, signed=True)
     assert temp.decode(0x00A2) == -34
+
+
+def test_cumulative_device_class_requires_a_cumulative_state_class():
+    """HA accepts only total/total_increasing for device_class: energy."""
+    with pytest.raises(ValueError, match="total"):
+        spec_from_dict(
+            {
+                "id": "e",
+                "model": "e",
+                "registers": [
+                    {"key": "kwh", "address": "1", "device_class": "energy", "unit": "kWh"}
+                ],
+            }
+        )
+
+    ok = spec_from_dict(
+        {
+            "id": "e",
+            "model": "e",
+            "registers": [
+                {
+                    "key": "kwh",
+                    "address": "1",
+                    "device_class": "energy",
+                    "state_class": "total_increasing",
+                    "unit": "kWh",
+                }
+            ],
+        }
+    )
+    assert ok.registers[0].state_class == "total_increasing"
+
+
+def test_midnite_energy_registers_declare_cumulative_state_classes():
+    driver = next(s for s in builtin_specs() if s.driver_id == "midnite_classic")
+    assert driver.register_map["energy_today"].state_class == "total"
+    assert driver.register_map["lifetime_energy"].state_class == "total_increasing"
+
+
+def test_pair_decode_spans_32_bits():
+    assert RegisterDef("e", 4125, pair=True).decode(0x0001, 0x0002) == 131073
+    assert RegisterDef("e", 4125, pair=True, signed=True).decode(0xFFFF, 0xFFFF) == -1
+    # A pair must not be truncated to 16 bits.
+    assert RegisterDef("e", 4125, pair=True).decode(0xFFFF, 0xFFFF) == 0xFFFFFFFF
 
 
 def test_extra_registers_get_their_own_block():
@@ -74,10 +152,31 @@ def test_json_map_round_trips():
         reloaded = spec_from_dict(json.loads(json.dumps(spec_to_dict(spec))))
         assert reloaded.driver_id == spec.driver_id
         assert reloaded.serial == spec.serial
-        assert [
-            (r.key, r.address, r.scale, r.signed, r.mask, r.shift) for r in reloaded.registers
-        ] == [(r.key, r.address, r.scale, r.signed, r.mask, r.shift) for r in spec.registers]
+        assert _register_tuples(reloaded) == _register_tuples(spec)
         assert [c.key for c in reloaded.controls] == [c.key for c in spec.controls]
+
+
+def _register_tuples(spec: DriverSpec) -> list[tuple[object, ...]]:
+    return [
+        (r.key, r.address, r.scale, r.signed, r.mask, r.shift, r.pair, r.state_class)
+        for r in spec.registers
+    ]
+
+
+def _covered_addresses(plan: Sequence[RegisterBlock]) -> set[int]:
+    return {address for block in plan for address in range(block.start, block.start + block.count)}
+
+
+def test_every_shipped_register_is_reachable_by_the_read_plan():
+    """A register outside every block silently decodes as missing data."""
+    for spec in builtin_specs():
+        reachable = _covered_addresses(spec.read_plan())
+        for definition in spec.registers:
+            assert definition.address in reachable, f"{spec.driver_id}:{definition.key}"
+            if definition.pair:
+                assert definition.address + 1 in reachable, (
+                    f"{spec.driver_id}:{definition.key} high"
+                )
 
 
 def test_registry_reports_unknown_driver_with_known_list():
@@ -102,4 +201,26 @@ def test_serial_settings_replaced_keeps_other_fields():
 
 def test_shipped_maps_are_valid_json_files():
     registry = default_registry()
-    assert {"renogy_rover", "powmr_hvm"} <= set(registry.ids())
+    assert {"renogy_rover", "powmr_hvm", "midnite_classic"} <= set(registry.ids())
+
+
+def test_pair_high_word_outside_blocks_gets_its_own_block():
+    spec = spec_from_dict(
+        {
+            "id": "p",
+            "model": "p",
+            "blocks": [{"start": "4100", "count": "2"}],
+            "registers": [{"key": "total", "address": "4100", "pair": True}],
+        }
+    )
+    assert [(b.start, b.count) for b in spec.read_plan()] == [(4100, 2)]
+
+    spec = spec_from_dict(
+        {
+            "id": "p",
+            "model": "p",
+            "blocks": [{"start": "4100", "count": "1"}],
+            "registers": [{"key": "total", "address": "4100", "pair": True}],
+        }
+    )
+    assert [(b.start, b.count) for b in spec.read_plan()] == [(4100, 1), (4101, 1)]

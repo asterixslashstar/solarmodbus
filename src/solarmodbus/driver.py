@@ -20,6 +20,16 @@ PACKAGE_REGISTERS_DIR = Path(__file__).parent / "registers"
 # Parity names accepted in JSON maps and config files.
 PARITY_NONE = "N"
 
+# Device classes whose HA state_class must NOT be the default "measurement".
+# Home Assistant accepts only these for cumulative quantities, and a mismatched
+# pair makes the entity unusable, so a map that gets it wrong should fail at load
+# rather than in a dashboard. Verified against home-assistant/core
+# components/sensor/const.py DEVICE_CLASS_STATE_CLASSES.
+CUMULATIVE_STATE_CLASSES = {
+    "energy": {"total", "total_increasing"},
+    "reactive_energy": {"total", "total_increasing"},
+}
+
 
 def parse_address(raw: int | str) -> int:
     """Accept ``0x0100``, ``"0x0100"``, ``"4501"`` or ``4501``."""
@@ -38,11 +48,19 @@ class RegisterDef:
     scale: float = 1.0
     unit: str = ""
     device_class: str | None = None
+    #: HA state_class. Only emitted alongside ``device_class``. Home Assistant
+    #: rejects a payload whose pair is invalid — ``energy`` accepts only
+    #: ``total``/``total_increasing``, never ``measurement`` — so maps that use
+    #: a cumulative device class must say so.
+    state_class: str = "measurement"
     signed: bool = False
     #: When set, the value is a bit field inside ``address``. With
     #: ``signed=True`` the mask spans sign-magnitude: top bit = sign.
     mask: int | None = None
     shift: int = 0
+    #: True when the value spans ``address`` and ``address + 1``. The low word
+    #: is at ``address`` (MidNite Classic writes ``([hi] << 16) + [lo]``).
+    pair: bool = False
     #: True when the register came from a reference implementation and has not
     #: been confirmed against real hardware. Surfaced by the CLI, never hidden.
     unverified: bool = False
@@ -52,12 +70,12 @@ class RegisterDef:
     def is_bit_field(self) -> bool:
         return self.mask is not None
 
-    def decode(self, raw: int) -> float | int:
+    def decode(self, raw: int, high: int | None = None) -> float | int:
         if self.mask is not None:
             if self.signed:
                 return extract_signed(raw, self.mask, self.shift)
             return apply_scale(extract_bits(raw, self.mask, self.shift), self.scale)
-        return apply_scale(decode_word(raw, signed=self.signed), self.scale)
+        return apply_scale(decode_word(raw, signed=self.signed, high=high), self.scale)
 
 
 @dataclass(frozen=True)
@@ -146,9 +164,20 @@ class DriverSpec:
         return None
 
     def read_plan(self) -> list[RegisterBlock]:
-        """Blocks to read, plus one block per out-of-block register."""
+        """Blocks to read, plus one block per out-of-block register.
+
+        A pair register's high word lives at ``address + 1``; if no block covers
+        it, it gets its own transaction rather than decoding as missing.
+        """
         plan = list(self.blocks)
-        for address in self.extra_registers:
+        missing = list(self.extra_registers)
+        for definition in self.registers:
+            if not definition.pair:
+                continue
+            for address in (definition.address, definition.address + 1):
+                if self.block_for(address) is None:
+                    missing.append(address)
+        for address in missing:
             if self.block_for(address) is None:
                 plan.append(RegisterBlock(start=address, count=1))
         return plan
@@ -213,6 +242,14 @@ def spec_from_dict(data: Mapping[str, Any]) -> DriverSpec:
     registers: list[RegisterDef] = []
     for item in data.get("registers", ()):
         mask = item.get("mask")
+        device_class = item.get("device_class")
+        state_class = str(item.get("state_class", "measurement"))
+        allowed = CUMULATIVE_STATE_CLASSES.get(str(device_class))
+        if allowed is not None and state_class not in allowed:
+            raise ValueError(
+                f"{item.get('key')}: device_class {device_class!r} accepts state_class "
+                f"{' or '.join(sorted(allowed))}, not {state_class!r}"
+            )
         registers.append(
             RegisterDef(
                 key=str(item["key"]),
@@ -220,9 +257,11 @@ def spec_from_dict(data: Mapping[str, Any]) -> DriverSpec:
                 scale=float(item.get("scale", 1.0)),
                 unit=str(item.get("unit", "")),
                 device_class=item.get("device_class"),
+                state_class=str(item.get("state_class", "measurement")),
                 signed=bool(item.get("signed", False)),
                 mask=None if mask is None else parse_address(mask),
                 shift=int(item.get("shift", 0)),
+                pair=bool(item.get("pair", False)),
                 unverified=bool(item.get("unverified", False)),
                 note=str(item.get("note", "")),
             )
@@ -287,9 +326,11 @@ def spec_to_dict(spec: DriverSpec) -> dict[str, Any]:
                 **({"scale": r.scale} if r.scale != 1.0 else {}),
                 **({"unit": r.unit} if r.unit else {}),
                 **({"device_class": r.device_class} if r.device_class else {}),
+                **({"state_class": r.state_class} if r.state_class != "measurement" else {}),
                 **({"signed": True} if r.signed else {}),
                 **({"mask": hex(r.mask)} if r.mask is not None else {}),
                 **({"shift": r.shift} if r.shift else {}),
+                **({"pair": True} if r.pair else {}),
                 **({"unverified": True} if r.unverified else {}),
                 **({"note": r.note} if r.note else {}),
             }

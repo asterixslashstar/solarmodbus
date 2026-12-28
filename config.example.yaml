@@ -38,3 +38,13 @@ devices:
   #   poll_interval: 15
   #   name: PowMr 48V
   #   publish_controls: false    # keep false until you have confirmed the map
+
+  # MidNite Classic: 19200 8N1, slave 10 by default. A Classic also answers
+  # broadcast 255, so `scan` will report the same unit twice.
+  # - device_id: classic150
+  #   driver: midnite_classic
+  #   port: /dev/ttyUSB2
+  #   slave: 10
+  #   poll_interval: 10
+  #   name: MidNite Classic 150
+  #   publish_controls: false    # absorb/float/equalize set points are writable

@@ -44,13 +44,27 @@ def extract_signed(value: int, mask: int, shift: int = 0) -> int:
     return magnitude
 
 
-def decode_word(value: int, *, signed: bool = False) -> int:
-    """Interpret a 16-bit register as unsigned or two's-complement signed."""
-    if not 0 <= value <= 0xFFFF:
-        raise ValueError(f"register value out of 16-bit range: {value!r}")
-    if signed and value >= 0x8000:
-        return value - 0x10000
-    return value
+def decode_word(value: int, *, signed: bool = False, high: int | None = None) -> int:
+    """Interpret a 16-bit register as unsigned or two's-complement signed.
+
+    Pass ``high`` to decode a 32-bit pair. MidNite Classic builds 32-bit values
+    as ``([hi] << 16) + [lo]`` with the **low word at the lower address**, so
+    ``value`` is the lower address and ``high`` the next one::
+
+        >>> decode_word(0x0001, high=0x0002)   # [4127]<<16 | [4126]
+        131073
+    """
+    if high is None:
+        if not 0 <= value <= 0xFFFF:
+            raise ValueError(f"register value out of 16-bit range: {value!r}")
+        combined, bits = value, 16
+    else:
+        if not 0 <= value <= 0xFFFF or not 0 <= high <= 0xFFFF:
+            raise ValueError(f"register pair out of 16-bit range: {value!r}, {high!r}")
+        combined, bits = (high << 16) | value, 32
+    if signed and combined >= 1 << (bits - 1):
+        return combined - (1 << bits)
+    return combined
 
 
 def apply_scale(value: int, scale: float) -> float | int:

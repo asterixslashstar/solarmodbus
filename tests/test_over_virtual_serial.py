@@ -21,7 +21,8 @@ sys.path.insert(0, str(ROOT / "src"))
 
 from solarmodbus.cli import main as cli_main  # noqa: E402
 from solarmodbus.client import DeviceClient, scan_slaves  # noqa: E402
-from solarmodbus.drivers import renogy_rover  # noqa: E402
+from solarmodbus.driver import DeviceDriver  # noqa: E402
+from solarmodbus.drivers import midnite_classic, renogy_rover  # noqa: E402
 
 pytestmark = pytest.mark.skipif(shutil.which("socat") is None, reason="socat not installed")
 
@@ -29,7 +30,20 @@ pytestmark = pytest.mark.skipif(shutil.which("socat") is None, reason="socat not
 @pytest.fixture(scope="module")
 def virtual_port(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
     """socat PTY pair + fake rover bound to the far end; returns the near end."""
-    directory = tmp_path_factory.mktemp("pty")
+    yield from _virtual_port(tmp_path_factory, "renogy_rover", 255, renogy_rover())
+
+
+@pytest.fixture(scope="module")
+def midnite_port(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
+    """Same wiring, but the MidNite map and its default slave 10."""
+    yield from _virtual_port(tmp_path_factory, "midnite_classic", 10, midnite_classic())
+
+
+def _virtual_port(
+    tmp_path_factory: pytest.TempPathFactory, driver_id: str, slave: int, probe_driver: DeviceDriver
+) -> Iterator[str]:
+    """Bring up a PTY pair with the simulator on the far end; yield the near end."""
+    directory = tmp_path_factory.mktemp(f"pty-{driver_id}")
     link_a = directory / "client"
     link_b = directory / "server"
 
@@ -58,15 +72,15 @@ def virtual_port(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
                 "--port",
                 str(link_b),
                 "--driver",
-                "renogy_rover",
+                driver_id,
                 "--slave",
-                "255",
+                str(slave),
             ],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
         )
         deadline = time.time() + 10
-        while server.poll() is None and not _port_ready(link_a):
+        while server.poll() is None and not _port_ready(probe_driver, str(link_a), slave):
             time.sleep(0.2)
             if time.time() > deadline:
                 break
@@ -83,8 +97,8 @@ def virtual_port(tmp_path_factory: pytest.TempPathFactory) -> Iterator[str]:
                 process.kill()
 
 
-def _port_ready(link: Path) -> bool:
-    client = DeviceClient(renogy_rover(), str(link), slave=255)
+def _port_ready(driver: DeviceDriver, link: str, slave: int) -> bool:
+    client = DeviceClient(driver, str(link), slave=slave)
     return client.sweep().ok
 
 
@@ -142,3 +156,29 @@ def test_timeout_on_absent_slave_is_reported_not_raised(virtual_port: str) -> No
     result = client.sweep()
     assert result.failures == 1
     assert result.readings == {}
+
+
+def test_midnite_sweep_decodes_pairs_and_bit_fields(midnite_port: str) -> None:
+    """The Classic is the driver that needs 32-bit pairs and byte-pair fields."""
+    client = DeviceClient(midnite_classic(), midnite_port, slave=10)
+    result = client.sweep()
+    assert result.ok
+    assert result.readings["unit_type"] == 150
+    assert result.readings["pcb_revision"] == 10
+    assert result.readings["battery_voltage"] == 12.6
+    assert result.readings["pv_voltage"] == 120.1
+    assert result.readings["charge_stage"] == 4
+    assert result.readings["operating_state"] == 3
+    # 32-bit pair, low word first: 673 kWh and 1183023 Ah must survive the split.
+    assert result.readings["lifetime_energy"] == 673
+    assert result.readings["lifetime_amp_hours"] == 1183023
+    assert result.readings["info_flags"] == 0x2000
+    # Out-of-block registers still arrive, as their own transactions.
+    assert result.readings["modbus_address"] == 10
+    assert result.readings["battery_current_unfiltered"] == 41.5
+    assert result.transactions == len(midnite_classic().read_plan())
+
+
+def test_midnite_scan_finds_default_slave_10(midnite_port: str) -> None:
+    hits = scan_slaves(midnite_classic(), midnite_port, low=8, high=12, timeout=0.3)
+    assert [hit.slave for hit in hits] == [10]

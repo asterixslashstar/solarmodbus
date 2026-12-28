@@ -67,7 +67,9 @@ def sensor_payload(
         payload["unit_of_measurement"] = definition.unit
     if definition.device_class:
         payload["device_class"] = definition.device_class
-        payload["state_class"] = "measurement"
+        # Not always "measurement": HA rejects measurement for cumulative
+        # classes like energy, so the map declares the right one.
+        payload["state_class"] = definition.state_class
     if definition.unverified:
         # Flag unconfirmed registers visually instead of hiding them: a wrong
         # scale factor is more dangerous when invisible than when marked.
