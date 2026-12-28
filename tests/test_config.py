@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from solarmodbus.config import DEFAULT_CONFIG_YAML, load_config
+from solarmodbus.config import DEFAULT_CONFIG_YAML, MqttSettings, load_config
 
 EXAMPLE = Path(__file__).resolve().parent.parent / "config.example.yaml"
 
@@ -166,3 +166,111 @@ devices:
     devices = load_config(path).devices
     assert [d.slave for d in devices] == [1, 5]
     assert devices[1].driver.serial.baudrate == 2400
+
+
+# --- rules --------------------------------------------------------------------
+
+RULES_YAML = """
+devices:
+  - device_id: renogy12v
+    driver: renogy_rover
+    port: /dev/ttyUSB0
+    relays:
+      - key: inverter
+        name: 120V inverter
+        safe_state: false
+    rules:
+      - key: inverter
+        output: inverter
+        debounce: 30
+        sources:
+          - register: solar_voltage
+            engage: 15.0
+            release: 13.0
+            minimum: 0
+            maximum: 40
+          - register: battery_voltage
+            engage: 12.6
+            release: 12.0
+            minimum: 10
+            maximum: 16
+"""
+
+
+def test_rules_are_parsed_onto_the_device(tmp_path: Path) -> None:
+    device = load_config(write(tmp_path, RULES_YAML)).devices[0]
+    assert len(device.rules) == 1
+    rule = device.rules[0]
+    assert rule.key == "inverter"
+    assert rule.debounce == 30
+    assert [s.register for s in rule.sources] == ["solar_voltage", "battery_voltage"]
+    assert rule.sources[1].engage == 12.6
+
+
+def test_rule_watching_an_unknown_register_is_rejected(tmp_path: Path) -> None:
+    """A rule on a register the driver never reads can only fail silently."""
+    path = write(
+        tmp_path,
+        """
+devices:
+  - device_id: renogy12v
+    driver: renogy_rover
+    port: /dev/ttyUSB0
+    relays:
+      - key: inverter
+    rules:
+      - key: inverter
+        output: inverter
+        sources:
+          - register: ac_voltage
+            engage: 15.0
+""",
+    )
+    with pytest.raises(ValueError, match="not in driver 'renogy_rover'"):
+        load_config(path)
+
+
+def test_rule_driving_an_undeclared_relay_is_rejected(tmp_path: Path) -> None:
+    path = write(
+        tmp_path,
+        """
+devices:
+  - device_id: renogy12v
+    driver: renogy_rover
+    port: /dev/ttyUSB0
+    rules:
+      - key: inverter
+        output: inverter
+        sources:
+          - register: battery_voltage
+            engage: 12.6
+""",
+    )
+    with pytest.raises(ValueError, match="not a declared relay"):
+        load_config(path)
+
+
+def test_command_token_becomes_a_topic_segment() -> None:
+    """The token is a path segment, so discovery and commands stay in step."""
+    plain = MqttSettings()
+    assert plain.command_topic("d", "relay_1") == "solar/d/set/relay_1"
+
+    gated = MqttSettings(command_token="k7x9")
+    assert gated.command_topic("d", "relay_1") == "solar/d/set/k7x9/relay_1"
+
+
+def test_command_token_with_a_slash_is_rejected(tmp_path: Path) -> None:
+    """A slash would silently change which topics are subscribed."""
+    path = write(
+        tmp_path,
+        """
+mqtt:
+  command_token: "bad/token"
+devices:
+  - device_id: renogy12v
+    driver: renogy_rover
+    port: /dev/ttyUSB0
+""",
+    )
+    with pytest.raises(ValueError, match="command_token"):
+        load_config(path)

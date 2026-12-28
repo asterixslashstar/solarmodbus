@@ -304,3 +304,126 @@ def test_toggle_and_payload_parsing(tmp_path: Path) -> None:
     assert controller.handle_command("diverter", "OFF") is False
     assert controller.handle_command("diverter", "TOGGLE") is True
     assert controller.handle_command("diverter", "banana") is None
+
+
+# --- rule entities ------------------------------------------------------------
+
+RULES_YAML = """
+devices:
+  - device_id: renogy12v
+    driver: renogy_rover
+    port: /dev/ttyUSB0
+    relays:
+      - key: inverter
+        name: 120V inverter
+    rules:
+      - key: inverter
+        output: inverter
+        debounce: 30
+        sources:
+          - register: solar_voltage
+            engage: 15.0
+            release: 13.0
+            minimum: 0
+            maximum: 60
+          - register: battery_voltage
+            engage: 12.6
+            release: 12.0
+            minimum: 10
+            maximum: 16
+"""
+
+
+def _rule_app(tmp_path: Path) -> AppConfig:
+    path = tmp_path / "config.yaml"
+    path.write_text(RULES_YAML)
+    return load_config(path)
+
+
+def test_every_rule_threshold_gets_a_number_entity(tmp_path: Path) -> None:
+    """Set points must be editable from HA; a rule nobody can tune is a rule
+    that gets tuned by editing YAML and restarting the poller."""
+    app = _rule_app(tmp_path)
+    device = app.devices[0]
+    entries = {topic: payload for topic, payload in build_discovery(device, app.mqtt)}
+    for path in (
+        "rule.inverter.solar_voltage.engage",
+        "rule.inverter.solar_voltage.release",
+        "rule.inverter.battery_voltage.engage",
+        "rule.inverter.battery_voltage.release",
+    ):
+        topic = app.mqtt.config_topic(device.device_id, "number", path)
+        assert topic in entries, path
+        assert entries[topic]["command_topic"] == app.mqtt.command_topic(device.device_id, path)
+        assert entries[topic]["entity_category"] == "config"
+
+
+def test_threshold_bounds_come_from_the_rule_not_the_ha_default(tmp_path: Path) -> None:
+    """HA's MQTT number defaults to 0-100, which would make a 48 V or 300 V
+    set point uneditable."""
+    app = _rule_app(tmp_path)
+    device = app.devices[0]
+    entries = {topic: payload for topic, payload in build_discovery(device, app.mqtt)}
+    solar = entries[
+        app.mqtt.config_topic(device.device_id, "number", "rule.inverter.solar_voltage.engage")
+    ]
+    assert solar["min"] == 0 and solar["max"] == 60
+    assert solar["unit_of_measurement"] == "V"
+    batt = entries[
+        app.mqtt.config_topic(device.device_id, "number", "rule.inverter.battery_voltage.engage")
+    ]
+    assert batt["min"] == 10 and batt["max"] == 16
+
+
+def test_rule_enabled_flag_is_a_switch_so_the_operator_can_override(tmp_path: Path) -> None:
+    app = _rule_app(tmp_path)
+    device = app.devices[0]
+    entries = {topic: payload for topic, payload in build_discovery(device, app.mqtt)}
+    path = "rule.inverter.inverter.enabled"
+    payload = entries[app.mqtt.config_topic(device.device_id, "switch", path)]
+    assert payload["optimistic"] is False
+    assert payload["entity_category"] == "config"
+
+
+def test_rule_reason_is_a_diagnostic_text_sensor(tmp_path: Path) -> None:
+    """ "Why won't the inverter turn on" must be answerable from the dashboard."""
+    app = _rule_app(tmp_path)
+    device = app.devices[0]
+    entries = {topic: payload for topic, payload in build_discovery(device, app.mqtt)}
+    payload = entries[app.mqtt.config_topic(device.device_id, "sensor", "rule.inverter.status")]
+    assert payload["entity_category"] == "diagnostic"
+    assert payload["state_topic"] == app.mqtt.state_topic(device.device_id, "rule.inverter.status")
+
+
+def test_rule_entities_pass_the_unknown_key_guard(tmp_path: Path) -> None:
+    """HA rejects an entire discovery payload on an unknown key, which looks
+    exactly like a broker problem, so this guard matters more than the values."""
+    app = _rule_app(tmp_path)
+    device = app.devices[0]
+    for topic, payload in build_discovery(device, app.mqtt):
+        unknown = set(payload) - ALLOWED_ENTITY_KEYS
+        assert not unknown, f"{topic}: HA would reject unknown key(s) {unknown}"
+
+
+def test_command_token_moves_every_command_topic(tmp_path: Path) -> None:
+    """Discovery and commands must move together, or HA silently stops working."""
+    path = tmp_path / "config.yaml"
+    path.write_text(
+        """
+mqtt:
+  command_token: k7x9
+devices:
+  - device_id: renogy12v
+    driver: renogy_rover
+    port: /dev/ttyUSB0
+    relays:
+      - key: inverter
+        name: Inverter
+"""
+    )
+    app = load_config(path)
+    device = app.devices[0]
+    entries = {topic: payload for topic, payload in build_discovery(device, app.mqtt)}
+    switch = entries[app.mqtt.config_topic(device.device_id, "switch", "inverter")]
+    assert switch["command_topic"] == "solar/renogy12v/set/k7x9/inverter"
+    assert switch["state_topic"] == "solar/renogy12v/state/inverter"

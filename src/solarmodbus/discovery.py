@@ -12,6 +12,7 @@ from typing import Any
 
 from .config import DeviceConfig, MqttSettings
 from .driver import ControlDef, RegisterDef
+from .rules import RULE_PATH_PREFIX, rule_path
 
 ONLINE = "online"
 OFFLINE = "offline"
@@ -138,6 +139,136 @@ def number_payload(
     return payload
 
 
+# --- rule set points ----------------------------------------------------------
+
+
+def _rule_name(*parts: str) -> str:
+    return " ".join(p.replace("_", " ") for p in parts).title()
+
+
+def rule_number_payload(
+    config: DeviceConfig,
+    mqtt: MqttSettings,
+    path: str,
+    *,
+    label: str,
+    unit: str,
+    minimum: float,
+    maximum: float,
+    step: float,
+) -> dict[str, Any]:
+    """One rule threshold as an HA ``number`` in the config category.
+
+    The explicit ``min``/``max`` are not decoration: HA's MQTT number defaults to
+    0-100, so a 48 V battery threshold or a 300 V panel threshold would be
+    uneditable without them. The bounds come from the rule, which is the only
+    place that knows what the number means.
+    """
+    payload: dict[str, Any] = {
+        "name": label,
+        "unique_id": f"{config.device_id}-{path}",
+        "state_topic": mqtt.state_topic(config.device_id, path),
+        "command_topic": mqtt.command_topic(config.device_id, path),
+        "availability": _availability_entries(config, mqtt),
+        "availability_mode": "all",
+        "device": device_block(config),
+        "entity_category": "config",
+        "min": minimum,
+        "max": maximum,
+        "step": step,
+    }
+    if unit:
+        payload["unit_of_measurement"] = unit
+    return payload
+
+
+def rule_switch_payload(config: DeviceConfig, mqtt: MqttSettings, path: str) -> dict[str, Any]:
+    """A rule's enabled flag as an HA ``switch``: the operator's override.
+
+    Turning a rule off is the supported way to drive its relay by hand, which is
+    why the poller refuses a manual relay command while the rule is enabled and
+    says so.
+    """
+    rule_key = path.split(".")[1]
+    return {
+        "name": _rule_name(rule_key, "rule enabled"),
+        "unique_id": f"{config.device_id}-{path}",
+        "state_topic": mqtt.state_topic(config.device_id, path),
+        "command_topic": mqtt.command_topic(config.device_id, path),
+        "payload_on": "ON",
+        "payload_off": "OFF",
+        "state_on": "ON",
+        "state_off": "OFF",
+        "optimistic": False,
+        "icon": "mdi:shield-check",
+        "entity_category": "config",
+        "availability": _availability_entries(config, mqtt),
+        "availability_mode": "all",
+        "device": device_block(config),
+    }
+
+
+def rule_status_payload(config: DeviceConfig, mqtt: MqttSettings, rule_key: str) -> dict[str, Any]:
+    """Text sensor showing *why* a rule decided what it did.
+
+    A relay that will not turn on is otherwise undiagnosable from a dashboard:
+    the reason string is the difference between "the sensor is wrong" and
+    "battery 11.4 V is below engage 12.0 V".
+    """
+    path = f"{RULE_PATH_PREFIX}.{rule_key}.status"
+    return {
+        "name": _rule_name(rule_key, "rule state"),
+        "unique_id": f"{config.device_id}-{path}",
+        "state_topic": mqtt.state_topic(config.device_id, path),
+        "icon": "mdi:state-machine",
+        "entity_category": "diagnostic",
+        "availability": _availability_entries(config, mqtt),
+        "availability_mode": "all",
+        "device": device_block(config),
+    }
+
+
+def rule_entries(config: DeviceConfig, mqtt: MqttSettings) -> list[tuple[str, dict[str, Any]]]:
+    """Discovery entries for every rule threshold, flag and status of a device."""
+    entries: list[tuple[str, dict[str, Any]]] = []
+    for rule in config.rules:
+        for source in rule.sources:
+            unit = config.driver.register_map.get(source.register)
+            unit_of = unit.unit if unit else ""
+            for field in ("engage", "release"):
+                path = rule_path(rule.key, source.register, field)
+                entries.append(
+                    (
+                        mqtt.config_topic(config.device_id, "number", path),
+                        rule_number_payload(
+                            config,
+                            mqtt,
+                            path,
+                            label=_rule_name(rule.key, source.register, field),
+                            unit=unit_of,
+                            minimum=source.minimum,
+                            maximum=source.maximum,
+                            step=source.step,
+                        ),
+                    )
+                )
+        enabled_path = rule_path(rule.key, rule.output, "enabled")
+        entries.append(
+            (
+                mqtt.config_topic(config.device_id, "switch", enabled_path),
+                rule_switch_payload(config, mqtt, enabled_path),
+            )
+        )
+        status_path = f"{RULE_PATH_PREFIX}.{rule.key}.status"
+        entries.append(
+            (
+                mqtt.config_topic(config.device_id, "sensor", status_path),
+                rule_status_payload(config, mqtt, rule.key),
+            )
+        )
+    return entries
+
+
 def build_discovery(
     config: DeviceConfig,
     mqtt: MqttSettings,
@@ -173,6 +304,11 @@ def build_discovery(
                 entries.append(
                     (mqtt.config_topic(config.device_id, "number", control.key), payload)
                 )
+
+    # Rule thresholds are always published: an operator needs to be able to move
+    # a threshold without editing YAML, and a rule whose set points are invisible
+    # is a rule nobody can tune.
+    entries.extend(rule_entries(config, mqtt))
 
     return entries
 

@@ -25,6 +25,14 @@ from .config import AppConfig, DeviceConfig, MqttSettings
 from .discovery import build_discovery
 from .publisher import Command, MqttPublisher
 from .relays import NullBackend, RelayBackend, RelayController
+from .rules import (
+    STALE_HOLD,
+    RuleEngine,
+    VoltageRule,
+    parse_rule_path,
+    rule_config_paths,
+    rule_config_values,
+)
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +42,7 @@ class DeviceRuntime:
     config: DeviceConfig
     client: DeviceClient
     relays: RelayController
+    rules: RuleEngine | None = None
     consecutive_failures: int = 0
     online: bool = False
     #: What was last published on the availability topic, so transitions are
@@ -73,8 +82,9 @@ class Poller:
                 device.driver, device.port, slave=device.slave, retry=device.retry
             )
             relays = RelayController(device, app.mqtt, self._backend, publisher)
+            rules = RuleEngine(device.rules, relays.set, clock=clock) if device.rules else None
             self.runtimes[device.device_id] = DeviceRuntime(
-                config=device, client=client, relays=relays
+                config=device, client=client, relays=relays, rules=rules
             )
 
     # --- lifecycle -----------------------------------------------------------
@@ -95,8 +105,15 @@ class Poller:
                 else []
             )
             relay_keys = [r.key for r in runtime.config.relays]
-            self._publisher.subscribe_commands(runtime.config, relay_keys + control_keys)
+            # Rule set points are writable too, and they are the only way to
+            # tune a threshold without restarting the poller.
+            rule_keys = list(rule_config_paths(runtime.config.rules)) if runtime.rules else []
+            self._publisher.subscribe_commands(
+                runtime.config, relay_keys + control_keys + rule_keys
+            )
             runtime.relays.initialize()
+            if runtime.rules is not None:
+                self._publish_rule_config(runtime)
 
     def stop(self) -> None:
         self._stop.set()
@@ -120,6 +137,18 @@ class Poller:
         if runtime is None:
             log.warning("command for unknown device %r", command.device_id)
             return
+        if self._handle_rule_command(runtime, command):
+            return
+        owner = self._rule_owner(runtime, command.key)
+        if owner is not None:
+            log.warning(
+                "manual command for relay %r on %s refused: it is driven by rule %r. "
+                "Turn that rule off (its `enabled` switch) if you want the switch by hand.",
+                command.key,
+                command.device_id,
+                owner.key,
+            )
+            return
         if runtime.relays.handle_command(command.key, command.payload) is not None:
             return
         control = next((c for c in runtime.config.driver.controls if c.key == command.key), None)
@@ -138,6 +167,61 @@ class Poller:
             runtime.client.write(control.address, raw, control.function)
         except Exception as exc:
             log.error("control write failed: %s", exc)
+
+    def _rule_owner(self, runtime: DeviceRuntime, key: str) -> VoltageRule | None:
+        """The enabled rule driving this relay, if any.
+
+        A manual switch command that fights an enabled rule is a 50 Hz argument
+        between an operator and a state machine, and the state machine always
+        wins on the next poll. Refusing with a message that names the rule is
+        more useful than silently losing the fight: disabling the rule (a
+        settable flag) is the explicit override.
+        """
+        if runtime.rules is None:
+            return None
+        return next((r for r in runtime.rules.rules if r.output == key and r.enabled), None)
+
+    def _handle_rule_command(self, runtime: DeviceRuntime, command: Command) -> bool:
+        """Apply a rule set-point change. Returns True when this was one.
+
+        Set points are writable at runtime because that is how thresholds get
+        tuned in practice: watch a dashboard, nudge a number, wait. The engine
+        re-validates the pair, so a typo that would cause chatter is rejected
+        and reported rather than applied.
+        """
+        if runtime.rules is None:
+            return False
+        parsed = parse_rule_path(command.key)
+        if parsed is None:
+            return False
+        rule_key, register, field = parsed
+        try:
+            if field == "enabled":
+                runtime.rules.set_enabled(
+                    rule_key, command.payload.strip().upper() in {"ON", "1", "TRUE"}
+                )
+            else:
+                value = float(command.payload)
+                runtime.rules.set_point(
+                    rule_key,
+                    register,
+                    engage=value if field == "engage" else None,
+                    release=value if field == "release" else None,
+                )
+        except KeyError as exc:
+            log.warning("rule command rejected: %s", exc)
+        except ValueError as exc:
+            log.error("rule command rejected (%s): %s", command.key, exc)
+        else:
+            self._publish_rule_config(runtime)
+        return True
+
+    def _publish_rule_config(self, runtime: DeviceRuntime) -> None:
+        """Re-publish the rule number entities so HA shows the new values."""
+        if self._publisher is None or runtime.rules is None:
+            return
+        self._publisher.publish_rule_config(runtime.config)
+        self._publisher.publish_rule_values(runtime.config, rule_config_values(runtime.rules))
 
     # --- one cycle -----------------------------------------------------------
     def publish_final_availability(self, runtime: DeviceRuntime) -> None:
@@ -179,8 +263,37 @@ class Poller:
                 if self._publisher is not None and result.readings:
                     self._publisher.publish_state(runtime.config, result.readings)
 
-        runtime.relays.apply_failsafe(comms_healthy=runtime.online)
+        # Rules first, failsafe last: the failsafe is the safety layer, so it
+        # gets the final word. A rule that wants to ride through a blind spell
+        # says so with ``on_stale: hold``, which the failsafe then respects.
+        if runtime.rules is not None:
+            self._evaluate_rules(runtime, result)
+        runtime.relays.apply_failsafe(
+            comms_healthy=runtime.online,
+            hold_keys=(
+                {r.output for r in runtime.rules.rules if r.on_stale == STALE_HOLD}
+                if runtime.rules
+                else ()
+            ),
+        )
         return result
+
+    def _evaluate_rules(self, runtime: DeviceRuntime, result: SweepResult) -> None:
+        """Run the voltage rules against this poll and publish what changed.
+
+        Only registers that actually arrived in *this* sweep count as fresh, so
+        a partially-failed sweep cannot drive an inverter relay on a voltage
+        read an hour ago. The engine's own ``on_stale`` handles the rest.
+        """
+        assert runtime.rules is not None
+        runtime.rules.evaluate(
+            result.readings,
+            fresh=set(result.readings),
+            online=runtime.online,
+        )
+        runtime.rules.settle()
+        if self._publisher is not None:
+            self._publisher.publish_rule_status(runtime.config, runtime.rules.status())
 
     def _set_online(self, runtime: DeviceRuntime, online: bool) -> None:
         """Publish an availability transition, but never the same one twice."""

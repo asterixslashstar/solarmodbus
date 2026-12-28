@@ -6,6 +6,16 @@ mqtt:
   port: 1883
   topic_root: solar
   discovery_prefix: homeassistant
+  # Gate for WRITE commands (relay switches and rule set points). When set, a
+  # command must arrive on solar/<device>/set/<token>/<key>. The discovery
+  # payloads this app publishes embed the token, so Home Assistant keeps
+  # working while anything else on the WiFi publishing to the old topic is
+  # simply ignored.
+  #
+  # This is a gate, not authentication: anyone who can read the retained
+  # discovery payloads can read the token. The real boundary is broker
+  # authentication plus ACLs - see docs/MQTT-AUTH.md.
+  # command_token: change-me
 
 devices:
   - device_id: renogy12v
@@ -22,12 +32,73 @@ devices:
       max_delay: 2.0
       max_consecutive_failures: 5
     publish_controls: false
-    relays: []
-    #  - key: relay_1
-    #    name: PV diverter
-    #    safe_state: false        # forced when comms are lost
-    #    hold_on_comms_loss: false
-    #    initial_state: false
+    relays:
+      - key: inverter
+        name: 120V inverter
+        safe_state: false        # forced OFF when comms are lost
+        hold_on_comms_loss: false
+        initial_state: false
+    # - key: pump
+    #   name: Pump
+    #   safe_state: false
+    #   hold_on_comms_loss: true  # a comms blip must not stop it
+
+    # Voltage rules: evaluated here, not in Home Assistant, so a broker or host
+    # outage cannot leave the inverter running on a flat battery. Every source
+    # names a register the driver actually reads (a typo is a startup error, not
+    # a silent no-op) and every output must be a declared relay.
+    #
+    #   engage  = the value at which the rule turns the relay ON
+    #   release = the value at which it turns the relay OFF
+    #
+    # Different on/off values are the point: the inverter cuts out at 12.0 V and
+    # stays off until the battery has recovered to 12.6 V, which is what gives it
+    # time to recharge instead of cycling. `debounce` seconds must elapse before
+    # a change takes effect, so a momentary sag under load does nothing.
+    #
+    # All of these numbers are also editable from Home Assistant without
+    # restarting: each one appears as a number entity under the device.
+    rules:
+      - key: inverter
+        output: inverter
+        debounce: 30
+        # What to do when the readings stop arriving. `off` is the default and
+        # the safe one; `hold` also stops the comms-loss failsafe from touching
+        # this relay.
+        on_stale: off
+        sources:
+          # The array has to be producing before the inverter is allowed on,
+          # otherwise the battery is what carries the load.
+          - register: solar_voltage
+            engage: 15.0
+            release: 13.0
+            # Bounds for the Home Assistant number entity. HA's MQTT number
+            # defaults to 0-100, so a 48 V or 300 V threshold needs real bounds.
+            minimum: 0
+            maximum: 60
+          - register: battery_voltage
+            engage: 12.6
+            release: 12.0
+            minimum: 10
+            maximum: 16
+        note: >-
+          Run the inverter only while the array is producing AND the battery is
+          at or above 12.6 V; cut it at 12.0 V and leave it off until the bank
+          is back to 12.6 V.
+
+      # A second rule on the same device, for a dump load. `comparator: below`
+      # inverts the comparison for quantities that must be watched from the
+      # other side (a low battery, a high temperature).
+      # - key: dump_load
+      #   output: pump
+      #   debounce: 15
+      #   sources:
+      #     - register: battery_voltage
+      #       engage: 14.4
+      #       release: 13.8
+      #     - register: solar_voltage
+      #       engage: 15.0
+      #       release: 13.0
 
   # Second device on its own port. Same app, different driver: this is the
   # whole point of the driver-as-data design.

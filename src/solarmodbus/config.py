@@ -6,6 +6,7 @@ reason the poller fails to start at 2 a.m.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -14,11 +15,17 @@ import yaml
 
 from .client import RetryPolicy
 from .driver import DriverRegistry, DriverSpec, default_registry, parse_address
+from .rules import VoltageRule, rules_from_dicts
 
 DEFAULT_MQTT_HOST = "127.0.0.1"
 DEFAULT_MQTT_PORT = 1883
 DEFAULT_TOPIC_ROOT = "solar"
 DEFAULT_DISCOVERY_PREFIX = "homeassistant"
+
+#: A command token is one MQTT topic segment, so it must not contain a slash or
+#: a wildcard. Validating it here prevents a typo from silently widening or
+#: narrowing the set of topics this process subscribes to.
+_SAFE_TOKEN = re.compile(r"[A-Za-z0-9_-]+")
 
 
 @dataclass(frozen=True)
@@ -31,6 +38,12 @@ class MqttSettings:
     topic_root: str = DEFAULT_TOPIC_ROOT
     discovery_prefix: str = DEFAULT_DISCOVERY_PREFIX
     tls: bool = False
+    #: Shared secret for *write* commands. Empty means commands are unauthenticated
+    #: and the broker's own auth/ACL is the only gate (see docs/MQTT-AUTH.md).
+    #: When set, a command payload must arrive as ``"<token>::<value>"``; the
+    #: discovery payloads this app publishes embed the token automatically, so
+    #: Home Assistant keeps working and an unknown client on the WiFi does not.
+    command_token: str = ""
 
     def availability_topic(self, device_id: str) -> str:
         return f"{self.topic_root}/{device_id}/availability"
@@ -49,7 +62,17 @@ class MqttSettings:
         return f"{self.topic_root}/{device_id}/state/{key}"
 
     def command_topic(self, device_id: str, key: str) -> str:
-        return f"{self.topic_root}/{device_id}/set/{key}"
+        """Topic a write command arrives on.
+
+        When ``command_token`` is set it becomes a path segment, which keeps the
+        scheme uniform across switches, numbers and selects — Home Assistant
+        cannot prefix a payload for a ``number`` entity, but it will happily use
+        whatever command topic a discovery config names. It is a gate against
+        anything on the LAN that can read the bus but does not know the token;
+        broker authentication is still the real boundary (docs/MQTT-AUTH.md).
+        """
+        token = f"{self.command_token}/" if self.command_token else ""
+        return f"{self.topic_root}/{device_id}/set/{token}{key}"
 
     def config_topic(self, device_id: str, component: str, object_id: str) -> str:
         return f"{self.discovery_prefix}/{component}/{device_id}/{object_id}/config"
@@ -81,6 +104,9 @@ class DeviceConfig:
     retry: RetryPolicy
     publish_controls: bool
     relays: tuple[RelayDef, ...] = ()
+    #: Local voltage rules (LVD/HVD/diverter). Evaluated here, not in HA, so a
+    #: broker or host outage cannot leave an inverter running on a flat battery.
+    rules: tuple[VoltageRule, ...] = ()
 
     @property
     def min_interval(self) -> float:
@@ -134,6 +160,9 @@ def device_from_dict(data: dict[str, Any], registry: DriverRegistry) -> DeviceCo
             "polling has been reported to freeze Renogy controllers."
         )
     retry_data = data.get("retry", {})
+    relays = tuple(_relay_from_dict(r) for r in data.get("relays", ()))
+    rules = rules_from_dicts(data.get("rules"))
+    _validate_rules(str(data["device_id"]), driver, relays, rules)
     return DeviceConfig(
         device_id=str(data["device_id"]),
         driver=driver,
@@ -148,8 +177,42 @@ def device_from_dict(data: dict[str, Any], registry: DriverRegistry) -> DeviceCo
             max_consecutive_failures=int(retry_data.get("max_consecutive_failures", 5)),
         ),
         publish_controls=bool(data.get("publish_controls", False)),
-        relays=tuple(_relay_from_dict(r) for r in data.get("relays", ())),
+        relays=relays,
+        rules=rules,
     )
+
+
+def _validate_rules(
+    device_id: str,
+    driver: DriverSpec,
+    relays: tuple[RelayDef, ...],
+    rules: tuple[VoltageRule, ...],
+) -> None:
+    """Cross-check rules against the driver map and the declared relays.
+
+    A rule that watches a register the driver does not read, or drives an output
+    that is not a relay, can never do anything — and it fails *silently*, which
+    is the worst way for a battery-protection feature to be broken. Catching it
+    at config load turns a silent no-op into a startup error.
+    """
+    if not rules:
+        return
+    known_registers = set(driver.register_map)
+    relay_keys = {relay.key for relay in relays}
+    for rule in rules:
+        where = f"device {device_id!r} rule {rule.key!r}"
+        if rule.output not in relay_keys:
+            known = ", ".join(sorted(relay_keys)) or "(no relays declared)"
+            raise ValueError(
+                f"{where}: output {rule.output!r} is not a declared relay. Relay keys: {known}"
+            )
+        for source in rule.sources:
+            if source.register not in known_registers:
+                raise ValueError(
+                    f"{where}: register {source.register!r} is not in driver "
+                    f"{driver.driver_id!r}. Readable registers: "
+                    f"{', '.join(sorted(known_registers))}"
+                )
 
 
 def load_config(path: str | Path, extra_register_dirs: list[str] | None = None) -> AppConfig:
@@ -169,7 +232,14 @@ def load_config(path: str | Path, extra_register_dirs: list[str] | None = None) 
             "/"
         ),
         tls=bool(mqtt_data.get("tls", False)),
+        command_token=str(mqtt_data.get("command_token", "") or ""),
     )
+    if mqtt.command_token and not _SAFE_TOKEN.fullmatch(mqtt.command_token):
+        raise ValueError(
+            f"{path}: mqtt.command_token {mqtt.command_token!r} may only contain letters, "
+            "digits, underscore and hyphen - it is an MQTT topic segment, and a slash or "
+            "wildcard character would change which topics are subscribed or published"
+        )
 
     devices_raw = data.get("devices")
     if not devices_raw:

@@ -18,7 +18,8 @@ import paho.mqtt.client as mqtt
 from paho.mqtt.enums import CallbackAPIVersion
 
 from .config import DeviceConfig, MqttSettings
-from .discovery import OFFLINE, ONLINE, build_discovery
+from .discovery import OFFLINE, ONLINE, build_discovery, rule_entries
+from .rules import RULE_PATH_PREFIX
 
 log = logging.getLogger(__name__)
 
@@ -162,6 +163,41 @@ class MqttPublisher:
         self.publish_text(
             self.settings.state_topic(config.device_id, key), "ON" if state else "OFF"
         )
+
+    def publish_rule_config(self, config: DeviceConfig) -> None:
+        """(Re-)publish the rule threshold entities after a set-point change.
+
+        Re-publishing rather than patching: HA re-reads a retained discovery
+        payload in place, so the entity's min/max/step follow the rule instead
+        of freezing at whatever they were when the process started.
+        """
+        for topic, payload in rule_entries(config, self.settings):
+            self.publish_json(topic, payload)
+
+    def publish_rule_status(self, config: DeviceConfig, status: Mapping[str, Any]) -> None:
+        """Publish each rule's verdict and the reason behind it.
+
+        The reason string is what makes "why won't the inverter turn on"
+        answerable from a dashboard instead of from the log file. The relay's own
+        switch entity already carries the output level, so only the reason needs
+        its own topic.
+        """
+        for rule_key, entry in status.items():
+            self.publish_text(
+                self.settings.state_topic(
+                    config.device_id, f"{RULE_PATH_PREFIX}.{rule_key}.status"
+                ),
+                str(entry.get("reason") or ""),
+            )
+
+    def publish_rule_values(self, config: DeviceConfig, values: Mapping[str, float]) -> None:
+        """Publish the current value of every rule threshold.
+
+        Retained, so HA shows the real set points immediately after a restart
+        rather than an empty entity until the next change.
+        """
+        for path, value in values.items():
+            self.publish_text(self.settings.state_topic(config.device_id, path), str(value))
 
 
 @dataclass

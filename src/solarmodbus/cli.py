@@ -77,6 +77,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--yes", action="store_true", help="required: writes change device behaviour"
     )
 
+    rules = sub.add_parser(
+        "rules", help="show the voltage rules a config file defines, and validate them"
+    )
+    rules.add_argument("--config", default="config.yaml")
+    rules.add_argument(
+        "--json", action="store_true", help="machine-readable, for diffing two configs"
+    )
+
     run = sub.add_parser("run", help="the long-lived poller + MQTT publisher")
     run.add_argument("--config", default="config.yaml")
     run.add_argument("--dry-run", action="store_true", help="poll and print; no MQTT, no relays")
@@ -259,6 +267,57 @@ def cmd_write(args: argparse.Namespace, registry: DriverRegistry) -> int:
     return 0
 
 
+def cmd_rules(args: argparse.Namespace, _registry: DriverRegistry) -> int:
+    """Print the rules a config defines.
+
+    Exists because a rule that references a register the driver does not read,
+    or an output that is not a declared relay, fails at config load. Being able
+    to check that without starting the poller (and without a broker) is what
+    makes the validation usable.
+    """
+    from .config import load_config
+
+    app = load_config(args.config)
+    if args.json:
+        import json
+
+        print(
+            json.dumps(
+                {d.device_id: [r.to_dict() for r in d.rules] for d in app.devices},
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 0
+
+    for device in app.devices:
+        if not device.rules:
+            print(f"{device.device_id}: no rules")
+            continue
+        print(f"{device.device_id} ({device.driver.driver_id})")
+        for rule in device.rules:
+            state = "enabled" if rule.enabled else "DISABLED"
+            print(
+                f"  {rule.key} -> relay {rule.output!r}  [{state}]  "
+                f"debounce={rule.debounce}s  on_stale={rule.on_stale}"
+            )
+            for source in rule.sources:
+                unit = device.driver.register_map[source.register].unit
+                print(
+                    f"    {source.register:<24} {source.comparator:<6}"
+                    f"  on at {source.engage}{unit}"
+                    f"  off at {source.effective_release}{unit}"
+                    f"  (bounds {source.minimum}..{source.maximum})"
+                )
+            if rule.note:
+                print(f"    note: {rule.note}")
+        relay_keys = {r.key for r in device.relays}
+        unruled = sorted(relay_keys - {r.output for r in device.rules})
+        if unruled:
+            print(f"  relays with no rule (manual/HA only): {', '.join(unruled)}")
+    return 0
+
+
 def cmd_run(args: argparse.Namespace, registry: DriverRegistry) -> int:
     import logging
 
@@ -284,6 +343,12 @@ def cmd_run(args: argparse.Namespace, registry: DriverRegistry) -> int:
             print(f"{runtime.config.device_id}: {counts}")
             for key, value in sorted(result.readings.items()):
                 print(f"  {key} = {value}")
+            if runtime.rules is not None:
+                for rule_key, entry in runtime.rules.status().items():
+                    applied = entry["applied"]
+                    level = "ON" if applied else "OFF" if applied is not None else "--"
+                    print(f"  rule {rule_key}: relay {entry['output']!r} = {level}")
+                    print(f"    {entry['reason']}")
         return 0 if all(r.last_sweep and r.last_sweep.ok for r in poller.runtimes.values()) else 2
 
     poller = Poller(app)
@@ -310,6 +375,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         "read": cmd_read,
         "raw": cmd_raw,
         "write": cmd_write,
+        "rules": cmd_rules,
         "run": cmd_run,
     }
     try:

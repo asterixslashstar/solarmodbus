@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import shutil
 import subprocess
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
@@ -186,17 +187,23 @@ class RelayController:
         log.warning("unrecognised relay payload %r for %s", payload, key)
         return None
 
-    def apply_failsafe(self, comms_healthy: bool) -> None:
+    def apply_failsafe(self, comms_healthy: bool, hold_keys: Iterable[str] = ()) -> None:
         """Force safe state when the device stops answering.
 
         ``hold_on_comms_loss`` relays (a pump, say) keep their last level; the
         rest go to ``safe_state``. This is the only decision logic that lives in
         the poller, and it exists because HA cannot act if this process dies.
+
+        ``hold_keys`` adds relays whose *rule* declared ``on_stale: hold``.
+        Without that, a rule written to ride through a blind spell would be
+        overridden by the generic failsafe two lines later, and the operator
+        would have no way to express "keep this one as it is".
         """
         if comms_healthy:
             return
+        extra = set(hold_keys)
         for relay in self.config.relays:
-            if relay.hold_on_comms_loss:
+            if relay.hold_on_comms_loss or relay.key in extra:
                 log.info(
                     "relay %s holding %s through comms loss", relay.key, self.states.get(relay.key)
                 )
