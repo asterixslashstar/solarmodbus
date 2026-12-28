@@ -6,7 +6,9 @@ Safety-critical behaviour, all of it deliberate:
   Rover 40A units are reported to freeze under 3 s polling;
 * a device that stops answering is published ``offline`` and polled at a
   backed-off interval instead of being hammered;
-* availability is a real LWT, so a crashed process also shows as offline.
+* availability is a real LWT on a process-level topic, so a crashed
+  poller marks every device offline at once, while a single dead
+  instrument only takes its own devices offline.
 """
 
 from __future__ import annotations
@@ -83,8 +85,8 @@ class Poller:
         else:
             self._publisher.on_command = self._on_command
 
-        for runtime in self.runtimes.values():
-            self._publisher.install_lwt(runtime.config)
+        self._publisher.install_lwt()
+        self._publisher.set_process_availability(True)
         for runtime in self.runtimes.values():
             self._publisher.publish_discovery(runtime.config)
             control_keys = (
@@ -110,6 +112,7 @@ class Poller:
             return
         for runtime in self.runtimes.values():
             self._set_online(runtime, False)
+        self._publisher.set_process_availability(False)
         self._publisher.disconnect()
 
     def _on_command(self, command: Command) -> None:

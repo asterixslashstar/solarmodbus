@@ -40,6 +40,8 @@ class FakePublisher:
     def __init__(self) -> None:
         self.recorder = Recorder()
         self.availability: list[str] = []
+        self.process_availability: list[str] = []
+        self.lwt_installed = False
         self.states: dict[str, str] = {}
 
     def publish_state(self, config: DeviceConfig, readings: Mapping[str, float | int]) -> None:
@@ -52,8 +54,11 @@ class FakePublisher:
     def publish_switch_state(self, config: DeviceConfig, key: str, state: bool) -> None:
         self.recorder.publish(f"switch/{key}", "ON" if state else "OFF")
 
-    def install_lwt(self, config: DeviceConfig) -> None:
-        pass
+    def install_lwt(self) -> None:
+        self.lwt_installed = True
+
+    def set_process_availability(self, online: bool) -> None:
+        self.process_availability.append("online" if online else "offline")
 
     def publish_discovery(self, config: DeviceConfig) -> None:
         pass

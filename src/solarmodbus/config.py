@@ -35,6 +35,16 @@ class MqttSettings:
     def availability_topic(self, device_id: str) -> str:
         return f"{self.topic_root}/{device_id}/availability"
 
+    def process_availability_topic(self) -> str:
+        """One topic for the whole process, used as the MQTT last will.
+
+        paho allows a single will per connection, so a per-device will cannot
+        work: with two devices only the last registered would survive. The
+        process will plus per-device topics, combined by HA's
+        ``availability_mode: "all"``, gives both behaviours.
+        """
+        return f"{self.topic_root}/_process/availability"
+
     def state_topic(self, device_id: str, key: str) -> str:
         return f"{self.topic_root}/{device_id}/state/{key}"
 

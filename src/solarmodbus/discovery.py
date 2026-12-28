@@ -31,12 +31,21 @@ def device_block(config: DeviceConfig) -> dict[str, Any]:
     }
 
 
-def _availability(config: DeviceConfig, mqtt: MqttSettings) -> dict[str, Any]:
-    return {
-        "topic": mqtt.availability_topic(config.device_id),
-        "payload_available": ONLINE,
-        "payload_not_available": OFFLINE,
-    }
+def _availability_entries(config: DeviceConfig, mqtt: MqttSettings) -> list[dict[str, Any]]:
+    """Device availability plus the process-level will.
+
+    ``availability_mode: "all"`` means either one going offline marks the
+    entity unavailable: the device topic covers a dead/unreachable instrument,
+    the process topic covers this poller crashing.
+    """
+    return [
+        {
+            "topic": topic,
+            "payload_available": ONLINE,
+            "payload_not_available": OFFLINE,
+        }
+        for topic in (mqtt.availability_topic(config.device_id), mqtt.process_availability_topic())
+    ]
 
 
 def sensor_payload(
@@ -50,7 +59,8 @@ def sensor_payload(
         "name": definition.key.replace("_", " ").title(),
         "unique_id": unique,
         "state_topic": mqtt.state_topic(config.device_id, definition.key),
-        "availability": [_availability(config, mqtt)],
+        "availability": _availability_entries(config, mqtt),
+        "availability_mode": "all",
         "device": device_block(config),
     }
     if definition.unit:
@@ -94,7 +104,8 @@ def switch_payload(
         # Optimistic entities lie about the real coil state when the bridge is
         # unreachable, so the bridge must echo the actual level back.
         "optimistic": False,
-        "availability": [_availability(config, mqtt)],
+        "availability": _availability_entries(config, mqtt),
+        "availability_mode": "all",
         "device": device_block(config),
     }
 
@@ -111,7 +122,8 @@ def number_payload(
         "unique_id": f"{config.device_id}-{control.key}",
         "state_topic": mqtt.state_topic(config.device_id, control.key),
         "command_topic": mqtt.command_topic(config.device_id, control.key),
-        "availability": [_availability(config, mqtt)],
+        "availability": _availability_entries(config, mqtt),
+        "availability_mode": "all",
         "device": device_block(config),
         "entity_category": "config",
     }

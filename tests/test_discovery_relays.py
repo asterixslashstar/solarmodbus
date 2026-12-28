@@ -108,6 +108,7 @@ ALLOWED_DEVICE_KEYS = {
     "via_device",
     "entry_type",
 }
+ALLOWED_AVAILABILITY_KEYS = {"topic", "payload_available", "payload_not_available"}
 
 
 def test_no_unknown_keys_in_discovery_payloads(app: AppConfig) -> None:
@@ -117,6 +118,25 @@ def test_no_unknown_keys_in_discovery_payloads(app: AppConfig) -> None:
         assert not unknown, f"{topic}: HA would reject unknown key(s) {unknown}"
         device_keys = set(payload.get("device", {})) - ALLOWED_DEVICE_KEYS
         assert not device_keys, f"{topic}: unknown device key(s) {device_keys}"
+        for entry in payload.get("availability", []):
+            bad = set(entry) - ALLOWED_AVAILABILITY_KEYS
+            assert not bad, f"{topic}: unknown availability key(s) {bad}"
+
+
+def test_entities_watch_both_device_and_process_availability(app: AppConfig) -> None:
+    """A crashed poller must take every device offline, while one dead
+    instrument only takes its own devices offline. That needs both topics,
+    combined with availability_mode=all."""
+    device = app.devices[0]
+    for topic, payload in build_discovery(device, app.mqtt):
+        if "availability" not in payload:
+            continue
+        topics = {entry["topic"] for entry in payload["availability"]}
+        assert topics == {
+            app.mqtt.availability_topic(device.device_id),
+            app.mqtt.process_availability_topic(),
+        }, topic
+        assert payload["availability_mode"] == "all", topic
 
 
 def test_payloads_are_json_serialisable(app: AppConfig) -> None:

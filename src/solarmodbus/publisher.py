@@ -127,13 +127,24 @@ class MqttPublisher:
             ONLINE if online else OFFLINE,
         )
 
-    def install_lwt(self, config: DeviceConfig) -> None:
-        """Register the last-will so a crash marks the device offline for HA."""
+    def install_lwt(self) -> None:
+        """Register the single process-level last will.
+
+        paho keeps one will per client, so this is per *process*, not per
+        device: registering it per device would silently leave every device
+        except the last without a will.
+        """
         self._client.will_set(
-            self.settings.availability_topic(config.device_id),
+            self.settings.process_availability_topic(),
             OFFLINE,
             qos=QOS,
             retain=True,
+        )
+
+    def set_process_availability(self, online: bool) -> None:
+        self.publish_text(
+            self.settings.process_availability_topic(),
+            ONLINE if online else OFFLINE,
         )
 
     def subscribe_commands(self, config: DeviceConfig, keys: list[str]) -> None:

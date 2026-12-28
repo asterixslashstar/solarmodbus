@@ -106,7 +106,13 @@ tests/          unit + fake-instrument + real Modbus over a virtual serial pair
 
 Discovery: `homeassistant/<component>/<device_id>/<object>/config` (retained)
 State: `solar/<device_id>/state/<key>` (retained)
-Availability: `solar/<device_id>/availability` — `online`/`offline`, with a real LWT
+Availability: `solar/<device_id>/availability` — `online`/`offline`
+Process availability: `solar/_process/availability` — carries the MQTT last will
+
+Entities watch **both** topics with `availability_mode: "all"`. paho keeps one
+will per connection, so a per-device will would leave every device but the last
+without one; the process will covers a crashed poller (all devices offline at
+once) while the device topic covers one dead instrument.
 
 Switches are `optimistic: false`: the bridge echoes the actual coil level, so HA
 cannot drift from reality.
