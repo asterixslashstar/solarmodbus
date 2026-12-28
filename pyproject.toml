@@ -1,0 +1,64 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "solarmodbus"
+version = "0.1.0"
+description = "Modbus RTU solar device monitoring + relay control for Home Assistant (device maps as data)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "asterixslashstar" }]
+dependencies = [
+    # Pinned deliberately: renogymodbus' setup.py is unpinned while its
+    # requirements.txt pins minimalmodbus 1.0.2, so pip silently pairs an
+    # untested combination. Pin the pairing we actually verify.
+    "minimalmodbus==2.1.1",
+    "pyserial==3.5",
+    "paho-mqtt==2.2.0",
+    "PyYAML>=6.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+    "mypy>=1.13",
+    "pymodbus>=3.9",
+    "types-pyserial",
+    "types-PyYAML",
+]
+
+[project.scripts]
+solarmodbus = "solarmodbus.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+solarmodbus = ["py.typed"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+files = ["src/solarmodbus", "tests"]
+
+[[tool.mypy.overrides]]
+module = ["minimalmodbus.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["tests.*", "conftest"]
+disallow_untyped_defs = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"

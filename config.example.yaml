@@ -1,0 +1,40 @@
+# Copy to config.yaml (git-ignored) and edit.
+log_level: INFO
+
+mqtt:
+  host: 127.0.0.1
+  port: 1883
+  topic_root: solar
+  discovery_prefix: homeassistant
+
+devices:
+  - device_id: renogy12v
+    driver: renogy_rover
+    port: /dev/ttyUSB0
+    # Leave slave unset for the map default (1). If `solarmodbus scan` reports
+    # 255, set it here rather than editing the map.
+    slave: 1
+    poll_interval: 10      # never below the driver floor (10 s for Rover)
+    name: Renogy Rover 12V
+    retry:
+      attempts: 3
+      base_delay: 0.25
+      max_delay: 2.0
+      max_consecutive_failures: 5
+    publish_controls: false
+    relays: []
+    #  - key: relay_1
+    #    name: PV diverter
+    #    safe_state: false        # forced when comms are lost
+    #    hold_on_comms_loss: false
+    #    initial_state: false
+
+  # Second device on its own port. Same app, different driver: this is the
+  # whole point of the driver-as-data design.
+  # - device_id: powmr48v
+  #   driver: powmr_hvm
+  #   port: /dev/ttyUSB1
+  #   slave: 5
+  #   poll_interval: 15
+  #   name: PowMr 48V
+  #   publish_controls: false    # keep false until you have confirmed the map
