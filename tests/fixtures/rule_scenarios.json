@@ -1,0 +1,126 @@
+{
+  "_comment": "Rule-engine scenarios shared by the Python engine and firmware/src/rules.cpp. Each poll asserts the output level, so a change to hysteresis, debounce or on_stale semantics has to be made in both implementations at once or this file fails one of them. 'level' is null before anything has been applied.",
+  "scenarios": [
+    {
+      "name": "each source latches on its own pair of set points",
+      "rule": {
+        "key": "inverter",
+        "output": "inverter",
+        "debounce_ms": 10000,
+        "on_stale": "off",
+        "enabled": true,
+        "sources": [
+          {"register": "battery_voltage", "engage": 12.6, "release": 12.0, "comparator": "above"},
+          {"register": "panel_voltage", "engage": 15.0, "release": 13.0, "comparator": "above"}
+        ]
+      },
+      "polls": [
+        {"now_ms": 0, "online": true, "readings": {"battery_voltage": 13.0, "panel_voltage": 18.0}, "level": true},
+        {"now_ms": 10000, "online": true, "readings": {"battery_voltage": 11.8, "panel_voltage": 18.0}, "level": true},
+        {"now_ms": 20000, "online": true, "readings": {"battery_voltage": 11.8, "panel_voltage": 18.0}, "level": false},
+        {"now_ms": 30000, "online": true, "readings": {"battery_voltage": 12.4, "panel_voltage": 18.0}, "level": false},
+        {"now_ms": 40000, "online": true, "readings": {"battery_voltage": 12.7, "panel_voltage": 18.0}, "level": false},
+        {"now_ms": 50000, "online": true, "readings": {"battery_voltage": 12.7, "panel_voltage": 18.0}, "level": true},
+        {"now_ms": 60000, "online": true, "readings": {"battery_voltage": 12.3, "panel_voltage": 12.0}, "level": true},
+        {"now_ms": 70000, "online": true, "readings": {"battery_voltage": 12.3, "panel_voltage": 12.0}, "level": false},
+        {"now_ms": 80000, "online": true, "readings": {"battery_voltage": 12.3, "panel_voltage": 16.0}, "level": false},
+        {"now_ms": 90000, "online": true, "readings": {"battery_voltage": 12.3, "panel_voltage": 16.0}, "level": true}
+      ]
+    },
+    {
+      "name": "panel alone can cut the output even while the battery is healthy",
+      "rule": {
+        "key": "inverter",
+        "output": "inverter",
+        "debounce_ms": 0,
+        "on_stale": "off",
+        "enabled": true,
+        "sources": [
+          {"register": "battery_voltage", "engage": 12.6, "release": 12.0, "comparator": "above"},
+          {"register": "panel_voltage", "engage": 15.0, "release": 13.0, "comparator": "above"}
+        ]
+      },
+      "polls": [
+        {"now_ms": 0, "online": true, "readings": {"battery_voltage": 13.0, "panel_voltage": 18.0}, "level": true},
+        {"now_ms": 1000, "online": true, "readings": {"battery_voltage": 13.0, "panel_voltage": 14.0}, "level": true},
+        {"now_ms": 2000, "online": true, "readings": {"battery_voltage": 13.0, "panel_voltage": 12.0}, "level": false},
+        {"now_ms": 3000, "online": true, "readings": {"battery_voltage": 13.0, "panel_voltage": 14.0}, "level": false},
+        {"now_ms": 4000, "online": true, "readings": {"battery_voltage": 13.0, "panel_voltage": 16.0}, "level": true}
+      ]
+    },
+    {
+      "name": "a missing reading forces the output per on_stale",
+      "rule": {
+        "key": "pump",
+        "output": "pump",
+        "debounce_ms": 0,
+        "on_stale": "off",
+        "enabled": true,
+        "sources": [
+          {"register": "battery_voltage", "engage": 12.6, "release": 12.0, "comparator": "above"}
+        ]
+      },
+      "polls": [
+        {"now_ms": 0, "online": true, "readings": {"battery_voltage": 13.0}, "level": true},
+        {"now_ms": 1000, "online": false, "readings": {}, "level": false},
+        {"now_ms": 2000, "online": true, "readings": {"battery_voltage": 13.0}, "level": true}
+      ]
+    },
+    {
+      "name": "on_stale hold rides through an outage without re-deciding",
+      "rule": {
+        "key": "pump",
+        "output": "pump",
+        "debounce_ms": 0,
+        "on_stale": "hold",
+        "enabled": true,
+        "sources": [
+          {"register": "battery_voltage", "engage": 12.6, "release": 12.0, "comparator": "above"}
+        ]
+      },
+      "polls": [
+        {"now_ms": 0, "online": true, "readings": {"battery_voltage": 13.0}, "level": true},
+        {"now_ms": 1000, "online": false, "readings": {}, "level": true},
+        {"now_ms": 2000, "online": true, "readings": {"battery_voltage": 13.0}, "level": true},
+        {"now_ms": 3000, "online": true, "readings": {"battery_voltage": 11.0}, "level": false}
+      ]
+    },
+    {
+      "name": "disabling a rule releases its output, it does not strand the relay on",
+      "rule": {
+        "key": "inverter",
+        "output": "inverter",
+        "debounce_ms": 0,
+        "on_stale": "off",
+        "enabled": false,
+        "sources": [
+          {"register": "battery_voltage", "engage": 12.6, "release": 12.0, "comparator": "above"}
+        ]
+      },
+      "polls": [
+        {"now_ms": 0, "online": true, "readings": {"battery_voltage": 13.0}, "level": false},
+        {"now_ms": 1000, "online": true, "readings": {"battery_voltage": 11.0}, "level": false}
+      ]
+    },
+    {
+      "name": "below comparator: engage under, release over",
+      "rule": {
+        "key": "heater",
+        "output": "heater",
+        "debounce_ms": 0,
+        "on_stale": "off",
+        "enabled": true,
+        "sources": [
+          {"register": "battery_voltage", "engage": 12.0, "release": 12.5, "comparator": "below"}
+        ]
+      },
+      "polls": [
+        {"now_ms": 0, "online": true, "readings": {"battery_voltage": 11.5}, "level": true},
+        {"now_ms": 1000, "online": true, "readings": {"battery_voltage": 12.3}, "level": true},
+        {"now_ms": 2000, "online": true, "readings": {"battery_voltage": 12.6}, "level": false},
+        {"now_ms": 3000, "online": true, "readings": {"battery_voltage": 12.3}, "level": false},
+        {"now_ms": 4000, "online": true, "readings": {"battery_voltage": 11.9}, "level": true}
+      ]
+    }
+  ]
+}
