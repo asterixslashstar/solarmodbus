@@ -17,10 +17,6 @@ from .rules import RULE_PATH_PREFIX, rule_path
 ONLINE = "online"
 OFFLINE = "offline"
 
-#: Registers whose value is an enum-ish code: publish as a plain sensor unless
-#: the map supplies options, in which case HA gets a text sensor.
-MAX_REGISTER_BATCH = 60
-
 
 def device_block(config: DeviceConfig) -> dict[str, Any]:
     driver = config.driver

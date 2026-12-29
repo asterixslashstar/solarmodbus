@@ -10,6 +10,7 @@ means zero entities appear and the failure looks like a broker problem.
 from __future__ import annotations
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -393,6 +394,40 @@ def test_rule_reason_is_a_diagnostic_text_sensor(tmp_path: Path) -> None:
     payload = entries[app.mqtt.config_topic(device.device_id, "sensor", "rule.inverter.status")]
     assert payload["entity_category"] == "diagnostic"
     assert payload["state_topic"] == app.mqtt.state_topic(device.device_id, "rule.inverter.status")
+
+
+#: HA's own discovery topic matcher, copied from
+#: homeassistant/components/mqtt/discovery.py (TOPIC_MATCHER). HA logs "Received
+#: message on illegal discovery topic" and drops the config when a topic does not
+#: match, so an entity that never appears in HA is a silent failure that looks
+#: like a broker problem.
+HA_TOPIC_MATCHER = re.compile(
+    r"(?P<component>\w+)/(?:(?P<node_id>[a-zA-Z0-9_-]+)/)?"
+    r"(?P<object_id>[a-zA-Z0-9_-]+)/config"
+)
+
+
+def test_discovery_topics_are_legal_ha_topics(tmp_path: Path) -> None:
+    """Every discovery topic must match HA's matcher, dots included.
+
+    A rule set point is addressed by a dotted key, which is a legal MQTT topic
+    segment but an illegal HA object id. The dotted key therefore stays in the
+    state and command topics and is flattened only in the discovery topic; this
+    test is what pins that split, because the bug it catches is invisible: the
+    publish succeeds, HA logs a warning, and no entity is ever created.
+    """
+    app = _rule_app(tmp_path)
+    device = app.devices[0]
+    topics = [topic for topic, _ in build_discovery(device, app.mqtt)]
+    assert topics, "no discovery topics built"
+    # HA subscribes to "<prefix>/+" and matches the remainder, so the prefix is
+    # not part of what the matcher sees.
+    prefix = f"{app.mqtt.discovery_prefix}/"
+    for topic in topics:
+        remainder = topic.removeprefix(prefix)
+        assert HA_TOPIC_MATCHER.fullmatch(remainder), f"HA would reject {topic!r}"
+    # And the flattening is real: a dotted rule key must not reach the topic.
+    assert not any("." in topic.removeprefix(prefix).split("/")[2] for topic in topics)
 
 
 def test_rule_entities_pass_the_unknown_key_guard(tmp_path: Path) -> None:

@@ -3,20 +3,32 @@
 // The ESP8266 printf does not support %f unless built with full printf, which
 // costs ~16 kB of flash. Reason strings are the one place that wants decimals,
 // so they format volts as integer + hundredths instead.
-static void appendText(Rule &rule, const char *text) {
-    const size_t used = strlen(rule.reason);
-    if (used + 1 >= sizeof(rule.reason)) {
+static void appendText(char *buf, size_t size, const char *text) {
+    const size_t used = strlen(buf);
+    if (used + 1 >= size) {
         return;
     }
-    snprintf(rule.reason + used, sizeof(rule.reason) - used, "%s", text);
+    snprintf(buf + used, size - used, "%s", text);
 }
 
-static void appendNumber(Rule &rule, float value) {
+static void appendNumber(char *buf, size_t size, float value) {
     const bool neg = value < 0;
     const long scaled = lroundf(fabsf(value) * 100.0f);
-    char buf[32];
-    snprintf(buf, sizeof(buf), "%s%ld.%02ld", neg ? "-" : "", scaled / 100, scaled % 100);
-    appendText(rule, buf);
+    char num[32];
+    snprintf(num, sizeof(num), "%s%ld.%02ld", neg ? "-" : "", scaled / 100, scaled % 100);
+    appendText(buf, size, num);
+}
+
+// The reason strings are part of the contract with the Python engine: they are
+// published verbatim to an HA diagnostic sensor and the parity harness diffs
+// them, so the wording here matches rules.py character for character apart from
+// number formatting (Python writes 13.0, this writes 13.00).
+static const char *staleName(StaleAction action) {
+    switch (action) {
+        case STALE_HOLD: return "hold";
+        case STALE_ON: return "on";
+        default: return "off";
+    }
 }
 
 float RuleEngine::effectiveRelease(float engage, float release, Comparator comparator) {
@@ -84,12 +96,15 @@ const char *RuleEngine::statusPath(const Rule &rule, char *buf, size_t size) {
 // leaving the per-source latches alone so hysteresis survives a blind spell.
 static bool handleStale(Rule &rule, const char *why) {
     rule.reason[0] = '\0';
-    appendText(rule, why);
     if (rule.onStale == STALE_HOLD) {
-        appendText(rule, ": holding");
+        // rules.py writes "holding: <why>", reason last.
+        appendText(rule.reason, sizeof(rule.reason), "holding: ");
+        appendText(rule.reason, sizeof(rule.reason), why);
         return false;
     }
-    appendText(rule, rule.onStale == STALE_ON ? ": on_stale=on" : ": on_stale=off");
+    appendText(rule.reason, sizeof(rule.reason), why);
+    appendText(rule.reason, sizeof(rule.reason), ": on_stale=");
+    appendText(rule.reason, sizeof(rule.reason), staleName(rule.onStale));
     const bool desired = rule.onStale == STALE_ON;
     if (rule.applied == (int8_t)desired) {
         return false;
@@ -124,11 +139,25 @@ bool RuleEngine::evaluate(Rule &rule, const Reading *readings, uint8_t count, bo
             }
         }
         if (found[i] == nullptr) {
-            return handleStale(rule, "no fresh reading");
+            // Names the missing registers, as rules.py does: "which sensor died"
+            // is the question this string exists to answer.
+            char why[120];
+            snprintf(why, sizeof(why), "no fresh reading for ");
+            for (uint8_t missing = 0; missing < rule.sourceCount; missing++) {
+                if (found[missing] != nullptr) {
+                    continue;
+                }
+                if (strlen(why) > strlen("no fresh reading for ")) {
+                    appendText(why, sizeof(why), ", ");
+                }
+                appendText(why, sizeof(why), rule.sources[missing].registerKey);
+            }
+            return handleStale(rule, why);
         }
     }
 
-    rule.reason[0] = '\0';
+    char detail[160];
+    detail[0] = '\0';
     bool satisfied = true;
     for (uint8_t i = 0; i < rule.sourceCount; i++) {
         RuleSource &source = rule.sources[i];
@@ -143,29 +172,40 @@ bool RuleEngine::evaluate(Rule &rule, const Reading *readings, uint8_t count, bo
         bool verdict;
         if (source.latched < 0) {
             verdict = engaged;
-            appendText(rule, source.registerKey);
-            appendText(rule, " ");
-            appendNumber(rule, value);
-            appendText(rule, above ? " >= engage " : " <= engage ");
-            appendNumber(rule, source.engage);
+            appendText(detail, sizeof(detail), source.registerKey);
+            appendText(detail, sizeof(detail), " ");
+            appendNumber(detail, sizeof(detail), value);
+            // No "engage"/"release" word in the first-look branch: rules.py
+            // writes "<register> <value> >= <engage>", and the parity harness
+            // diffs these strings.
+            appendText(detail, sizeof(detail), above ? " >= " : " <= ");
+            appendNumber(detail, sizeof(detail), source.engage);
         } else if (source.latched) {
             verdict = !released;
-            appendText(rule, source.registerKey);
-            appendText(rule, " ");
-            appendNumber(rule, value);
-            appendText(rule, verdict ? (above ? " < release " : " > release ") : " crossed release ");
-            appendNumber(rule, release);
+            appendText(detail, sizeof(detail), source.registerKey);
+            appendText(detail, sizeof(detail), " ");
+            appendNumber(detail, sizeof(detail), value);
+            appendText(detail, sizeof(detail),
+                       verdict ? (above ? " < release " : " > release ") : " crossed release ");
+            appendNumber(detail, sizeof(detail), release);
         } else {
             verdict = engaged;
-            appendText(rule, source.registerKey);
-            appendText(rule, " ");
-            appendNumber(rule, value);
-            appendText(rule, verdict ? " crossed engage " : (above ? " < engage " : " > engage "));
-            appendNumber(rule, source.engage);
+            appendText(detail, sizeof(detail), source.registerKey);
+            appendText(detail, sizeof(detail), " ");
+            appendNumber(detail, sizeof(detail), value);
+            // rules.py writes "still < engage" / "still > engage" here; the
+            // "still" is what tells an operator the value never got near the
+            // threshold rather than crossing it back.
+            appendText(detail, sizeof(detail),
+                       verdict ? " crossed engage "
+                               : (above ? " still < engage " : " still > engage "));
+            appendNumber(detail, sizeof(detail), source.engage);
         }
-        appendText(rule, "; ");
         source.latched = verdict ? 1 : 0;
         satisfied = satisfied && verdict;
+        if (i + 1 < rule.sourceCount) {
+            appendText(detail, sizeof(detail), "; ");
+        }
     }
 
     if (rule.satisfied < 0) {
@@ -174,7 +214,8 @@ bool RuleEngine::evaluate(Rule &rule, const Reading *readings, uint8_t count, bo
         // inverter that never turns on.
         rule.satisfied = satisfied ? 1 : 0;
         rule.sinceMs = nowMs;
-        appendText(rule, "initial: ");
+        snprintf(rule.reason, sizeof(rule.reason), "initial: ");
+        appendText(rule.reason, sizeof(rule.reason), detail);
         const bool desired = satisfied;
         if (rule.applied == (int8_t)desired) {
             return false;
@@ -184,17 +225,21 @@ bool RuleEngine::evaluate(Rule &rule, const Reading *readings, uint8_t count, bo
     }
 
     if ((bool)rule.satisfied == satisfied) {
-        rule.reason[0] = '\0';
-        appendText(rule, satisfied ? "holding on: " : "holding off: ");
+        snprintf(rule.reason, sizeof(rule.reason), "holding %s: ", satisfied ? "on" : "off");
+        appendText(rule.reason, sizeof(rule.reason), detail);
         return false;
     }
 
     rule.satisfied = satisfied ? 1 : 0;
     rule.sinceMs = nowMs;
     if (rule.debounceMs > 0) {
-        appendText(rule, "debouncing: ");
+        snprintf(rule.reason, sizeof(rule.reason), "debouncing ");
+        appendNumber(rule.reason, sizeof(rule.reason), (float)rule.debounceMs / 1000.0f);
+        appendText(rule.reason, sizeof(rule.reason), "s: ");
+        appendText(rule.reason, sizeof(rule.reason), detail);
         return false;
     }
+    snprintf(rule.reason, sizeof(rule.reason), "%s", detail);
     rule.applied = satisfied ? 1 : 0;
     return true;
 }
@@ -206,11 +251,11 @@ bool RuleEngine::settle(Rule &rule, uint32_t nowMs) {
     if (nowMs - rule.sinceMs < rule.debounceMs) {
         return false;
     }
-    rule.reason[0] = '\0';
-    appendText(rule, "settled after ");
-    char buf[16];
-    snprintf(buf, sizeof(buf), "%lums", (unsigned long)rule.debounceMs);
-    appendText(rule, buf);
+    // Seconds, not milliseconds: the fixture and rules.py both speak seconds, and
+    // the parity diff compares these strings literally.
+    snprintf(rule.reason, sizeof(rule.reason), "settled after ");
+    appendNumber(rule.reason, sizeof(rule.reason), (float)rule.debounceMs / 1000.0f);
+    appendText(rule.reason, sizeof(rule.reason), "s");
     rule.applied = rule.satisfied;
     return true;
 }

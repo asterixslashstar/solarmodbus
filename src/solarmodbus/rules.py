@@ -102,19 +102,23 @@ def rule_config_paths(rules: Iterable[VoltageRule]) -> dict[str, tuple[str, str,
     return out
 
 
-def rule_config_values(engine: RuleEngine) -> dict[str, float]:
+def rule_config_values(engine: RuleEngine) -> dict[str, float | str]:
     """Current value of every set point, keyed by MQTT path.
 
     ``release`` is published as the *effective* value, so a rule that relies on
     the default hysteresis band still shows a real number in HA instead of an
     empty box an operator would have to guess at.
+
+    ``enabled`` is published as ``"ON"``/``"OFF"`` because that is what the
+    discovery payload declares (``state_on``/``state_off``) and what the firmware
+    publishes; a bare ``1``/``0`` leaves the HA switch entity unknown.
     """
-    values: dict[str, float] = {}
+    values: dict[str, float | str] = {}
     for rule in engine.rules:
         for source in rule.sources:
             values[rule_path(rule.key, source.register, "engage")] = source.engage
             values[rule_path(rule.key, source.register, "release")] = source.effective_release
-        values[rule_path(rule.key, rule.output, "enabled")] = 1 if rule.enabled else 0
+        values[rule_path(rule.key, rule.output, "enabled")] = "ON" if rule.enabled else "OFF"
     return values
 
 
@@ -170,6 +174,11 @@ class RuleSource:
         if self.comparator not in COMPARATORS:
             raise ValueError(
                 f"{where}: comparator must be {' or '.join(COMPARATORS)}, got {self.comparator!r}"
+            )
+        if not _SAFE_KEY.fullmatch(self.register):
+            raise ValueError(
+                f"{where}: register {self.register!r} may only contain letters, digits, "
+                "underscore and hyphen - it becomes part of an MQTT topic segment"
             )
         if self.maximum <= self.minimum:
             raise ValueError(
@@ -510,6 +519,10 @@ class RuleEngine:
             if rule.debounce > 0:
                 state.reason = f"debouncing {rule.debounce}s: {reason}"
                 continue
+            # The reason is recorded here as well: this is the branch where the
+            # output actually changes with no debounce, and the HA status sensor
+            # has to show why it changed rather than the previous poll's reason.
+            state.reason = reason
             self._apply(rule, state, satisfied, reason, changes)
         return changes
 

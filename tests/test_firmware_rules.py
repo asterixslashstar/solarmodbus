@@ -98,8 +98,10 @@ def test_fixture_covers_both_comparators_and_all_stale_actions() -> None:
     rules = [s["rule"] for s in scenarios()]
     comparators = {source["comparator"] for rule in rules for source in rule["sources"]}
     assert comparators == {"above", "below"}
+    # All three on_stale actions, including `on`: it is the branch a diverter
+    # depends on, and the parity harness runs the C++ engine over this fixture.
     stale = {rule["on_stale"] for rule in rules}
-    assert stale == {"off", "hold"}, "on_stale: on is exercised in test_rules.py, not here"
+    assert stale == {"off", "hold", "on"}
     assert any(not rule["enabled"] for rule in rules)
     assert any(rule["debounce_ms"] > 0 for rule in rules)
 

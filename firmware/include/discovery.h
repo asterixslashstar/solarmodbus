@@ -31,6 +31,13 @@ public:
     uint8_t publish(const Config &config, DeviceType resolved, const ModbusProfile *profile,
                     PubSubClient *client);
 
+    // Publishes only the rule entities. A set-point edit changes the min/max/step
+    // of the rule number entities and nothing else, and republishing the whole
+    // device for one slider nudge is ~40 retained publishes on a MidNite map.
+    // Mirrors publish_rule_config() on the host.
+    uint8_t publishRules(const Config &config, DeviceType resolved,
+                         const ModbusProfile *profile, PubSubClient *client);
+
     static const char *ONLINE;
     static const char *OFFLINE;
 };

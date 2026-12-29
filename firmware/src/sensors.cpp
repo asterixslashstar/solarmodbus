@@ -88,7 +88,7 @@ bool AdcFrontEnd::readAds1115(uint8_t address, const AdcChannelConfig &channel, 
     // Conversion register is two's complement; LSB = FSR / 32768.
     const int16_t signedRaw = (int16_t)raw;
     const float adcVolts = (float)signedRaw * channel.fsr / 32768.0f;
-    *volts = adcVolts * channel.ratio + channel.bias;
+    *volts = scaleChannel(adcVolts, channel);
     return true;
 }
 
@@ -110,34 +110,23 @@ bool AdcFrontEnd::readIna226ShuntMillivolts(uint8_t address, float *millivolts) 
     return true;
 }
 
-uint8_t AdcFrontEnd::pwmBurst(uint8_t address, uint8_t mux, uint32_t windowMs, uint8_t *stage) {
-    AdcChannelConfig channel;
-    channel.mux = mux;
-    channel.fsr = 4.096f;
-    channel.ratio = 1.0f;
-    channel.bias = 0.0f;
-
-    uint32_t started = millis();
-    uint16_t samples = 0;
-    uint16_t low = 0;
-    while (millis() - started < windowMs) {
-        float volts = 0;
-        if (!readAds1115(address, channel, &volts)) {
-            continue;
-        }
-        samples++;
-        // "Low" means the MOSFET is off: PV- has been pulled negative relative
-        // to BATT-. The threshold is deliberately coarse - the swing is volts,
-        // not millivolts, and PWM noise is the thing being averaged out.
-        if (volts < -0.5f) {
-            low++;
-        }
-    }
-    if (samples == 0) {
+uint8_t AdcFrontEnd::pwmVerdict(const float *channelVolts, uint16_t count, uint8_t *stage) {
+    if (count == 0) {
         *stage = 0;
         return 0;
     }
-    const uint8_t offPercent = (uint8_t)((uint32_t)low * 100UL / samples);
+    uint16_t low = 0;
+    for (uint16_t i = 0; i < count; i++) {
+        // "Low" means the MOSFET is off: PV- has been pulled negative relative
+        // to BATT-. The comparison is against the *scaled* channel voltage, so
+        // the divider's ratio and bias do not decide where the boundary sits.
+        // The threshold is deliberately coarse - the swing is volts, not
+        // millivolts, and PWM noise is the thing being averaged out.
+        if (channelVolts[i] < 0.0f) {
+            low++;
+        }
+    }
+    const uint8_t offPercent = (uint8_t)((uint32_t)low * 100UL / count);
     const uint8_t duty = (uint8_t)(100 - offPercent);
     if (duty >= 98) {
         *stage = 2;  // bulk: continuously on
@@ -147,4 +136,31 @@ uint8_t AdcFrontEnd::pwmBurst(uint8_t address, uint8_t mux, uint32_t windowMs, u
         *stage = 1;  // absorption or float: pulsing
     }
     return duty;
+}
+
+float AdcFrontEnd::scaleChannel(float adcVolts, const AdcChannelConfig &channel) {
+    return adcVolts * channel.ratio + channel.bias;
+}
+
+uint8_t AdcFrontEnd::pwmBurst(uint8_t address, const AdcChannelConfig &channel,
+                              uint32_t windowMs, uint8_t *stage) {
+    // readAds1115 waits 5 ms for the conversion, so an 80 ms window yields a
+    // dozen or so samples; 32 is generous without putting a kilobyte on the stack.
+    float samples[PWM_BURST_CAPACITY];
+    uint16_t count = 0;
+    const uint32_t started = millis();
+    while (millis() - started < windowMs) {
+        float volts = 0;
+        if (!readAds1115(address, channel, &volts)) {
+            // A dead chip must not turn this into a tight spin for the whole
+            // window. The conversion wait is inside readAds1115, so on failure
+            // nothing was waited.
+            delay(5);
+            continue;
+        }
+        if (count < PWM_BURST_CAPACITY) {
+            samples[count++] = volts;
+        }
+    }
+    return pwmVerdict(samples, count, stage);
 }

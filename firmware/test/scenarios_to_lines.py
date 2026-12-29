@@ -2,24 +2,22 @@
 """Convert tests/fixtures/rule_scenarios.json into the harness's line format.
 
 The fixture is the single source of truth for rule behaviour. This turns it into
-the tiny text protocol parity_main.cpp reads, and into the expected output the
-shell script diffs against, so the C++ engine is tested against the same cases
-the Python engine is.
+the tiny text protocol parity_main.cpp reads, so the C++ engine is tested against
+the same cases the Python engine is. The expected side of the diff comes from
+``python_engine.py``, which runs the Python engine over the same fixture.
 
-    python3 firmware/test/scenarios_to_lines.py            # harness input
-    python3 firmware/test/scenarios_to_lines.py --expected # expected levels
+    python3 firmware/test/scenarios_to_lines.py
 """
 
 from __future__ import annotations
 
 import json
-import sys
 from pathlib import Path
 
 FIXTURE = Path(__file__).resolve().parents[2] / "tests" / "fixtures" / "rule_scenarios.json"
 
 
-def lines(expected: bool = False) -> list[str]:
+def lines() -> list[str]:
     out: list[str] = []
     for scenario in json.loads(FIXTURE.read_text())["scenarios"]:
         rule = scenario["rule"]
@@ -35,16 +33,12 @@ def lines(expected: bool = False) -> list[str]:
         for poll in scenario["polls"]:
             readings = " ".join(f"{key}={value}" for key, value in poll["readings"].items())
             out.append(f"POLL {poll['now_ms']} {1 if poll['online'] else 0} {readings}".rstrip())
-            if expected:
-                level = poll["level"]
-                out.append(f"EXPECT {'-' if level is None else ('1' if level else '0')}")
         out.append("END")
     return out
 
 
 def main() -> int:
-    expected = "--expected" in sys.argv[1:]
-    print("\n".join(lines(expected)))
+    print("\n".join(lines()))
     return 0
 
 

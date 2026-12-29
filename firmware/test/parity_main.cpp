@@ -1,5 +1,6 @@
 // Runs the firmware's rule engine over scenarios on stdin and prints the output
-// level after each poll, so the Python engine can be compared against it.
+// level and the reason string after each poll, so the Python engine can be
+// compared against it.
 //
 // Scenario format (one per block):
 //   RULE <output> <debounce_ms> <off|hold|on> <enabled 0|1>
@@ -8,8 +9,11 @@
 //   POLL <now_ms> <online 0|1> [<key=value> ...]
 //   ...
 //   END
-// Output: one line per poll with the level of the rule's output, or '-' when
-// nothing has been applied yet.
+// Output: one line per poll, "<level>\t<reason>", where the level is '-' when
+// nothing has been applied yet. The reason is compared too, because the reason
+// string is published to an HA diagnostic sensor by both halves of the project:
+// comparing only the level would let the two wordings drift apart while the
+// "direct port" claim stayed green.
 #include "rules.h"
 
 static Comparator parseComparator(const char *text) {
@@ -90,7 +94,7 @@ int main() {
                 level = rule.applied == 1;
                 anyLevel = true;
             }
-            printf("%c\n", !anyLevel ? '-' : (level ? '1' : '0'));
+            printf("%c\t%s\n", !anyLevel ? '-' : (level ? '1' : '0'), rule.reason);
         }
     }
     return 0;

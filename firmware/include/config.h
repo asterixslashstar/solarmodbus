@@ -49,11 +49,22 @@ struct RelayConfig {
 struct AdcChannelConfig {
     uint8_t mux = 0;         // ADS1115 input: 0..3 (AIN0..AIN3)
     float fsr = 4.096f;      // full-scale range for the PGA setting, volts
-    // v_channel = v_adc * ratio + bias. The bottom of the PV- divider is biased
-    // to 3.3 V rather than ground, because a common-positive controller drives
-    // PV- to about -(Voc - Vbatt) when the PWM MOSFET is off. `bias` carries
-    // that offset. These numbers are per-build hardware and stay UNVERIFIED
-    // until measured with a multimeter.
+    // Scaling applied to every reading of this channel:
+    //
+    //     v_channel = v_adc * ratio + bias
+    //
+    // `bias` is added *after* the divider ratio, in channel volts, so it is not
+    // the voltage an operator measures at the bottom of the divider. A divider
+    // whose bottom is biased to Vbias with ratio r needs
+    //
+    //     bias = Vbias * (1 - r)
+    //
+    // e.g. a 3.3 V bias with ratio 5 is bias = -13.2, not 3.3. The bias exists
+    // because a common-positive controller drives PV- to about -(Voc - Vbatt)
+    // when the PWM MOSFET is off, and the ADC pin cannot go below ground.
+    // These numbers are per-build hardware and stay UNVERIFIED until measured
+    // with a multimeter: measure the pin voltage in both PWM states, then solve
+    // for ratio and bias from those two numbers.
     float ratio = 1.0f;
     float bias = 0.0f;
     char key[24] = "battery_voltage";  // register key this channel publishes
@@ -141,4 +152,13 @@ struct Config {
     // parsed struct would silently drop anything this build does not
     // understand. state.json is merged over config.json at load.
     static bool persistRuntimeState(const Config &config);
+
+    // Cross-field checks the parser cannot do locally: relay keys and pins
+    // against each other, rule outputs against the declared relays, and the
+    // number-entity bounds. Mirrors what rules_from_dicts + _validate_rules
+    // enforce on the host, so the same bad config fails the same way on both
+    // halves instead of driving two relays from one GPIO on the device.
+    // load() calls it after merging state.json; setup() calls it again after
+    // applyProfileDefaults if it changes anything that participates.
+    static bool validate(Config &config);
 };

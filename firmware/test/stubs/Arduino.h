@@ -35,3 +35,4 @@ extern void *stdin;
 }
 
 inline void delay(unsigned int) {}
+inline unsigned long millis() { return 0; }

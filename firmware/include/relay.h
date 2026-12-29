@@ -24,8 +24,6 @@ public:
     void applyFailsafe(const Config &config, bool healthy, const char *const *holdKeys,
                        uint8_t holdCount);
 
-    uint8_t count() const { return _count; }
-
 private:
     uint8_t _count = 0;
     char _keys[MAX_RELAYS][24];

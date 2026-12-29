@@ -18,10 +18,12 @@ pio run -t uploadfs        # push data/config.json to LittleFS
 pio device monitor         # console, 115200
 ```
 
-Current size on `nodemcuv2`: **RAM 48.5 %, Flash 34 %**. The headroom matters —
-the ESP8266 has ~40 kB of free heap once WiFi and MQTT are up, which is why the
-discovery payloads are built into one reused `StaticJsonDocument` instead of one
-per entity.
+Current size on `nodemcuv2`: **RAM 48.7 % (39 916 / 81 920 B), Flash 34.2 %
+(356 923 / 1 044 464 B)**. The headroom matters — the ESP8266 has ~40 kB of free
+heap once WiFi and MQTT are up, which is why the discovery payloads are built
+into one reused `StaticJsonDocument` instead of one per entity. The 8 kB config
+document is the exception: it is allocated on the heap at boot and freed,
+because as a static it would be 8 kB of permanent RAM.
 
 `data/config.json` is a template with `CHANGE-ME` in every secret. Copy it, fill
 it in, then `pio run -t uploadfs`. Set points changed over MQTT are written to
@@ -37,8 +39,8 @@ understand.
 | HA discovery (sensors, switches, rule numbers/switches, diagnostics) | done |
 | Rules: hysteresis, debounce, `on_stale`, live set points | done, parity-tested |
 | Relay outputs + comms-loss safe state | done |
-| ADS1115 / INA226 read path, auto-detected | done, **not tested on hardware** |
-| Modbus RTU master, one batched block read per poll | done, **not tested on hardware** |
+| ADS1115 / INA226 read path, auto-detected | done, scaling and burst arithmetic parity-tested on host, **not tested on hardware** |
+| Modbus RTU master, one batched block read per poll | done, exception frames decoded, **not tested on hardware** |
 | Register tables generated from the JSON maps | done |
 | Web UI, OTA, RS485 multi-drop | not started |
 
@@ -58,7 +60,7 @@ row against the map it came from, so a stale header fails the test suite.
 
 ## Parity with the Python implementation
 
-Two modules must behave identically to their Python counterparts, and both are
+The modules that must behave identically to their Python counterparts are
 compiled for the host and checked against shared fixtures:
 
 ```bash
@@ -66,13 +68,28 @@ compiled for the host and checked against shared fixtures:
 ```
 
 - `src/rules.cpp` ↔ `../src/solarmodbus/rules.py`, over
-  `../tests/fixtures/rule_scenarios.json`.
+  `../tests/fixtures/rule_scenarios.json`. Both the output level and the reason
+  string are diffed: `test/python_engine.py` runs the Python engine and prints
+  `<level>\t<reason>` in the same format `test/parity_main.cpp` does. The reason
+  is published verbatim to an HA diagnostic sensor, so it is part of the
+  contract, not a debug string.
 - `src/decode.cpp` ↔ `../src/solarmodbus/scaling.py`, over the case table in
   `../tests/test_firmware_decode.py`.
+- `src/sensors.cpp` scaling and PWM burst arithmetic is built by
+  `test/pwm_main.cpp` and driven from `../tests/test_firmware_pwm.py`
+  (`SCALE <ratio> <bias> <volts>` and `BURST <ratio> <bias> <volts>...`).
 
-`test/stubs/Arduino.h` declares the handful of C functions those modules use
-rather than including the system headers, which is what lets them compile
-anywhere with a C++ compiler and no Arduino install.
+`test/stubs/Arduino.h` and `test/stubs/Wire.h` declare the handful of C
+functions and classes those modules use rather than including the system
+headers, which is what lets them compile anywhere with a C++ compiler and no
+Arduino install.
+
+## MQTT quality of service
+
+The Python publisher uses QoS 1. PubSubClient 2.8 has no QoS argument on
+`publish()`, so the firmware publishes QoS 0. Retain flags match, and the
+payloads are identical, so HA sees no difference in practice; a firmware that
+needs QoS 1 would have to move to a client that supports it.
 
 ## Hardware constraints that are not negotiable
 

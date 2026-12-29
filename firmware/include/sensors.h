@@ -10,6 +10,11 @@
 
 class AdcFrontEnd {
 public:
+    // Samples kept for one burst window. readAds1115 waits 5 ms per conversion,
+    // so an 80 ms window yields a dozen or so; the cap keeps the burst from
+    // putting a kilobyte on the ESP8266's small loop stack.
+    static const uint16_t PWM_BURST_CAPACITY = 32;
+
     // Probes 0x48-0x4B and confirms by reading the config register back as its
     // reset value. Returns false when nothing answered, which is how DEV_AUTO
     // resolves to DEV_UNKNOWN rather than guessing.
@@ -33,7 +38,23 @@ public:
     // low excursions gives a duty cycle, and duty infers the charge stage
     // without a serial port.
     //
+    // `channel` is the *configured* PV- channel, ratio and bias included: the
+    // burst counts excursions of the real PV- voltage, not of the biased divider
+    // at the ADC pin. With the front end this project specifies (divider bottom
+    // biased to 3.3 V) the pin sits near +0.9 V when the MOSFET is off, so
+    // counting on raw pin volts would report 100 % duty in the dark.
+    //
     // Returns duty 0..100 and sets *stage: 0 night/idle, 1 absorption/float
     // (pulsing), 2 bulk (continuously on).
-    uint8_t pwmBurst(uint8_t address, uint8_t mux, uint32_t windowMs, uint8_t *stage);
+    uint8_t pwmBurst(uint8_t address, const AdcChannelConfig &channel, uint32_t windowMs,
+                     uint8_t *stage);
+
+    // The counting half of a burst, with no hardware in it: the scaled channel
+    // volts (see scaleChannel) in, duty and stage out. Split out so the
+    // arithmetic is testable on a host (firmware/test/pwm_main.cpp).
+    static uint8_t pwmVerdict(const float *channelVolts, uint16_t count, uint8_t *stage);
+
+    // The channel's own scaling: v_channel = v_adc * ratio + bias. Exposed so the
+    // burst and a test can apply exactly what readAds1115 applies.
+    static float scaleChannel(float adcVolts, const AdcChannelConfig &channel);
 };

@@ -32,6 +32,7 @@ void ModbusRtu::begin(uint8_t txPin, uint8_t rxPin, uint32_t baudrate, uint8_t s
 }
 
 uint8_t ModbusRtu::readRegisters(uint16_t start, uint8_t count, uint16_t *out) {
+    _lastException = 0;
     if (_port == nullptr || count == 0 || count > 60) {
         return 0;
     }
@@ -58,17 +59,33 @@ uint8_t ModbusRtu::readRegisters(uint16_t start, uint8_t count, uint16_t *out) {
     _port->flush();
     _lastTransactionMs = millis();
 
-    // Response: addr, func, byte count, data..., crc16.
-    const uint8_t expected = 5 + (uint8_t)(count * 2);
+    // Response: addr, func, byte count, data..., crc16. An exception response is
+    // addr, func|0x80, code, crc16 - five bytes, so it must be recognised before
+    // the length check, or a slave that refuses this register is indistinguishable
+    // from a slave that is not answering.
+    uint8_t expected = 5 + (uint8_t)(count * 2);
     uint8_t rx[128];
     uint8_t got = 0;
     const uint32_t deadline = millis() + 500;
     while (got < expected && millis() < deadline) {
-        if (_port->available()) {
-            rx[got++] = (uint8_t)_port->read();
+        if (!_port->available()) {
+            continue;
+        }
+        rx[got++] = (uint8_t)_port->read();
+        if (got == 2 && (rx[1] & 0x80) && rx[1] != 0x03) {
+            expected = 5;  // exception frame: read the code and the CRC
         }
     }
     _lastTransactionMs = millis();
+
+    if (got == expected && rx[0] == _slave && (rx[1] & 0x80) && rx[1] != 0x03) {
+        const uint16_t want = crc16(rx, (size_t)got - 2);
+        const uint16_t have = (uint16_t)rx[got - 2] | ((uint16_t)rx[got - 1] << 8);
+        if (want == have) {
+            _lastException = rx[2];
+        }
+        return 0;
+    }
 
     if (got != expected || rx[0] != _slave || rx[1] != 0x03 || rx[2] != (uint8_t)(count * 2)) {
         return 0;
@@ -97,7 +114,15 @@ uint8_t sweepProfile(const ModbusProfile &profile, ModbusRtu &bus, Reading *out,
             continue;
         }
         if (bus.readRegisters(block.start, block.count, words) == 0) {
-            continue;  // whole block failed; its registers are simply absent
+            // Whole block failed; its registers are simply absent. An exception
+            // code is worth printing because it separates "this register does not
+            // exist on this device" from "the device is not on the bus", which is
+            // the question being answered when confirming a map.
+            if (bus.lastException() != 0) {
+                Serial.printf("modbus exception %u at block %u+%u\n", (unsigned)bus.lastException(),
+                              (unsigned)block.start, (unsigned)block.count);
+            }
+            continue;
         }
         for (uint8_t i = 0; i < profile.regCount; i++) {
             const RegEntry &reg = profile.regs[i];

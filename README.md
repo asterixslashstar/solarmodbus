@@ -119,7 +119,10 @@ What the bridge is expected to compute, since a controller this cheap will not:
 - **Panel voltage on a common-positive controller** is `V_batt − V_PV-`. When the
   PWM MOSFET is off, `PV+` sits at `BATT+` while a 22 V Voc panel drives `PV-` to
   about −8.5 V relative to `BATT-`, so the divider bottom is biased to 3.3 V
-  rather than ground and the subtraction happens in firmware.
+  rather than ground and the subtraction happens in firmware. Channel scaling is
+  `v = v_adc * ratio + bias` with `bias` applied **after** the ratio, in channel
+  volts, so a divider bottom biased to `Vbias` at ratio `r` needs
+  `bias = Vbias * (1 - r)`: a 3.3 V bias at ratio 5 is `bias: -13.2`, not `3.3`.
 - **Charge stage is inferred, not read.** PWM chopping is ~25–100 Hz, so one
   instantaneous ADC sample bounces between 0 V and −(Voc − Vbatt). Sampling a
   50–100 ms burst gives a duty cycle, and duty infers the stage: 100 % bulk,
@@ -144,7 +147,7 @@ an inverter.
 
 ```bash
 cd firmware
-pio run              # build (RAM ~48 %, Flash ~34 % on nodemcuv2)
+pio run              # build (RAM 48.7 %, Flash 34.2 % on nodemcuv2)
 pio run -t upload    # flash over USB
 pio run -t uploadfs  # push data/config.json to LittleFS
 ```
@@ -195,10 +198,24 @@ State: `solar/<device_id>/state/<key>` (retained)
 Availability: `solar/<device_id>/availability` — `online`/`offline`
 Process availability: `solar/_process/availability` — carries the MQTT last will
 
+Both are retained and published only on transitions: a poller or firmware that
+is already online does not republish `online` on every reconnect. The firmware
+publishes `online` on the process topic as soon as it connects, so a device
+that boots while the host is down still shows as available.
+
 Entities watch **both** topics with `availability_mode: "all"`. paho keeps one
 will per connection, so a per-device will would leave every device but the last
 without one; the process will covers a crashed poller (all devices offline at
 once) while the device topic covers one dead instrument.
+
+Discovery object ids may not contain dots, so a dotted register key is
+flattened (`.` → `-`) in the discovery topic only; `unique_id`, `state_topic`
+and `command_topic` keep the dotted key, which is what HA and any existing
+automations address.
+
+State and discovery are published at QoS 1 by the Python host. PubSubClient 2.8
+has no QoS argument, so the firmware publishes QoS 0; retain flags and payloads
+match.
 
 Switches are `optimistic: false`: the bridge echoes the actual coil level, so HA
 cannot drift from reality.

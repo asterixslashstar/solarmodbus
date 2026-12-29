@@ -14,9 +14,12 @@ echo "== rule engine =="
 g++ -std=c++17 -Wall -I stubs -I ../include -o "$WORK/parity" parity_main.cpp ../src/rules.cpp
 python3 scenarios_to_lines.py > "$WORK/scenarios.txt"
 "$WORK/parity" < "$WORK/scenarios.txt" > "$WORK/actual.txt"
-python3 scenarios_to_lines.py --expected | grep '^EXPECT' | sed 's/^EXPECT //' > "$WORK/expected.txt"
+# The expected side is the Python engine itself, not the fixture's level column:
+# the fixture's levels are asserted by pytest, so diffing engine against engine
+# is what catches a semantic or wording drift between the two implementations.
+PYTHONPATH=../../src python3 python_engine.py > "$WORK/expected.txt"
 diff -u "$WORK/expected.txt" "$WORK/actual.txt"
-echo "rule engine parity: OK"
+echo "rule engine parity: OK (levels and reason strings)"
 
 echo "== register decoder =="
 g++ -std=c++17 -Wall -I stubs -I ../include -o "$WORK/decode" decode_main.cpp ../src/decode.cpp

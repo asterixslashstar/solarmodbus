@@ -190,7 +190,7 @@ class MqttPublisher:
                 str(entry.get("reason") or ""),
             )
 
-    def publish_rule_values(self, config: DeviceConfig, values: Mapping[str, float]) -> None:
+    def publish_rule_values(self, config: DeviceConfig, values: Mapping[str, float | str]) -> None:
         """Publish the current value of every rule threshold.
 
         Retained, so HA shows the real set points immediately after a restart

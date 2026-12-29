@@ -77,7 +77,10 @@ answer until someone tries it.
   PV+ sits at BATT+ while a 22 V Voc panel drives PV− to about −8.5 V relative
   to BATT− (13.5 V battery). The divider bottom is biased to 3.3 V instead of
   ground so the ADC pin stays in range, and firmware computes
-  `V_panel = V_batt − V_PV-`.
+  `V_panel = V_batt − V_PV-`. Scaling is `v = v_adc * ratio + bias` with `bias`
+  applied after the ratio, so a 3.3 V bias at ratio 5 is configured as
+  `bias: -13.2`. The burst duty count compares the *scaled* channel voltage
+  against zero, which is what makes a dark window read 0 % duty.
 - PWM chopping is ~25–100 Hz, so one instantaneous read bounces between 0 V and
   −(Voc − Vbatt). A 50–100 ms burst gives a duty cycle; duty infers the charge
   stage (100 % bulk, pulsing absorption/float, 0 % night/idle).
@@ -144,9 +147,10 @@ pio run -t uploadfs        # push data/config.json to LittleFS
 ```
 
 Verified building in this repo's environment: PlatformIO Core 6.2.0 with the
-`espressif8266` platform (4.2.1) and Arduino framework 2.7.4. Size after the
-first full build: **RAM 48.5 % (39 752 / 81 920 B), Flash 34.0 %
-(354 999 / 1 044 464 B)**.
+`espressif8266` platform pinned at 4.2.1 in `platformio.ini`, which resolves
+Arduino framework 3.30102.0 (Arduino core 3.1.2, not the 2.7.4 this plan first
+recorded). Size after the review fixes: **RAM 48.7 % (39 916 / 81 920 B), Flash
+34.2 % (356 923 / 1 044 464 B)**.
 
 PlatformIO wants to write `~/.platformio`. If that directory exists but is not
 writable from the current context, point it elsewhere:

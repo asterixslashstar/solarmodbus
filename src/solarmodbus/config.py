@@ -27,6 +27,11 @@ DEFAULT_DISCOVERY_PREFIX = "homeassistant"
 #: narrowing the set of topics this process subscribes to.
 _SAFE_TOKEN = re.compile(r"[A-Za-z0-9_-]+")
 
+#: Same pattern rules.py uses for rule keys and outputs: a relay key is an MQTT
+#: topic segment too, and a dot or slash in it produces a discovery topic HA
+#: rejects and a command topic this process cannot subscribe to.
+_SAFE_KEY = re.compile(r"[A-Za-z0-9_-]+")
+
 
 @dataclass(frozen=True)
 class MqttSettings:
@@ -75,7 +80,19 @@ class MqttSettings:
         return f"{self.topic_root}/{device_id}/set/{token}{key}"
 
     def config_topic(self, device_id: str, component: str, object_id: str) -> str:
-        return f"{self.discovery_prefix}/{component}/{device_id}/{object_id}/config"
+        """Discovery config topic for one entity.
+
+        ``object_id`` is sanitised because HA's discovery topic matcher only
+        accepts ``[a-zA-Z0-9_-]`` there: a dotted rule path
+        (``rule.inverter.battery_voltage.engage``) is a valid MQTT topic segment
+        but an illegal HA object id, and HA silently drops the config with
+        "Received message on illegal discovery topic". The dots are kept in the
+        state and command topics, which HA takes from the payload rather than
+        deriving, and in ``unique_id``, which is what pins the entity id.
+        """
+        return (
+            f"{self.discovery_prefix}/{component}/{device_id}/{object_id.replace('.', '-')}/config"
+        )
 
 
 @dataclass(frozen=True)
@@ -121,8 +138,14 @@ class AppConfig:
 
 
 def _relay_from_dict(data: dict[str, Any]) -> RelayDef:
+    key = str(data["key"])
+    if not _SAFE_KEY.fullmatch(key):
+        raise ValueError(
+            f"relay key {key!r} may only contain letters, digits, underscore and hyphen - "
+            "it becomes an MQTT topic segment"
+        )
     return RelayDef(
-        key=str(data["key"]),
+        key=key,
         name=str(data.get("name", data["key"])),
         safe_state=bool(data.get("safe_state", False)),
         hold_on_comms_loss=bool(data.get("hold_on_comms_loss", False)),

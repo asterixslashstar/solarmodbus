@@ -27,8 +27,18 @@ void topicCommand(const Config &c, const char *key, char *out, size_t size) {
 
 void topicConfig(const Config &c, const char *component, const char *objectId, char *out,
                  size_t size) {
+    // HA's discovery topic matcher allows only [A-Za-z0-9_-] in the object id, so
+    // a dotted rule path has to be flattened here. The state and command topics
+    // keep the dotted key (HA reads those from the payload), and unique_id is
+    // unchanged, so the entity id does not move.
+    char flat[128];
+    size_t o = 0;
+    for (size_t i = 0; objectId[i] != '\0' && o + 1 < sizeof(flat); i++) {
+        flat[o++] = objectId[i] == '.' ? '-' : objectId[i];
+    }
+    flat[o] = '\0';
     snprintf(out, size, "%s/%s/%s/%s/config", c.mqtt.discoveryPrefix, component, c.deviceId,
-             objectId);
+             flat);
 }
 
 // --- payload building -------------------------------------------------------
@@ -141,6 +151,9 @@ static void titleCase(const char *key, char *out, size_t size) {
     out[o] = '\0';
 }
 
+static uint8_t publishRuleEntities(const Config &config, DeviceType resolved,
+                                   const ModbusProfile *profile, PubSubClient *client);
+
 uint8_t Discovery::publish(const Config &config, DeviceType resolved,
                            const ModbusProfile *profile, PubSubClient *client) {
     uint8_t count = 0;
@@ -252,7 +265,25 @@ uint8_t Discovery::publish(const Config &config, DeviceType resolved,
         }
     }
 
-    // --- rule set points ------------------------------------------------------
+    count += publishRuleEntities(config, resolved, profile, client);
+    return count;
+}
+
+uint8_t Discovery::publishRules(const Config &config, DeviceType resolved,
+                                const ModbusProfile *profile, PubSubClient *client) {
+    return publishRuleEntities(config, resolved, profile, client);
+}
+
+// --- rule set points ---------------------------------------------------------
+// Split out so a set-point edit can republish just these (see publishRules).
+
+static uint8_t publishRuleEntities(const Config &config, DeviceType resolved,
+                                   const ModbusProfile *profile, PubSubClient *client) {
+    uint8_t count = 0;
+    char topic[160];
+    char unique[176];
+    char label[96];
+
     // Always published: an operator needs to be able to move a threshold
     // without reflashing, and a rule whose set points are invisible is a rule
     // nobody can tune.

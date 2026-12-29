@@ -41,17 +41,34 @@ static void copyString(const JsonObject obj, const char *key, char *out, size_t 
 }
 
 static Comparator parseComparator(const char *text) {
-    // Anything unrecognised is treated as `above`, which is the common case and
-    // the safe one: an unparseable comparator must not flip a rule into watching
-    // for undervoltage.
+    // Only reached with a missing or already-validated comparator: an
+    // unrecognised string is rejected in parseRule, because silently reading it
+    // as `above` would turn a typo into a rule that watches for the opposite
+    // condition.
     return (text != nullptr && strcasecmp(text, "below") == 0) ? CMP_BELOW : CMP_ABOVE;
 }
 
-static StaleAction parseStale(const char *text) {
-    if (text == nullptr) return STALE_OFF;
-    if (strcasecmp(text, "hold") == 0) return STALE_HOLD;
-    if (strcasecmp(text, "on") == 0) return STALE_ON;
-    return STALE_OFF;
+// rules.py rejects an unrecognised on_stale rather than defaulting it, and the
+// difference matters: a typo like "hols" silently becomes "off", which for a
+// diverter means cutting the load during a blind spell.
+static bool parseStaleChecked(const char *text, StaleAction *out) {
+    if (text == nullptr) {
+        *out = STALE_OFF;
+        return true;
+    }
+    if (strcasecmp(text, "off") == 0) {
+        *out = STALE_OFF;
+        return true;
+    }
+    if (strcasecmp(text, "hold") == 0) {
+        *out = STALE_HOLD;
+        return true;
+    }
+    if (strcasecmp(text, "on") == 0) {
+        *out = STALE_ON;
+        return true;
+    }
+    return false;
 }
 
 // Mirrors rule_from_dict + RuleSource.validate: an inverted engage/release pair
@@ -87,7 +104,18 @@ static bool parseRule(JsonObject data, Rule *rule, char *error, size_t errorSize
             return false;
         }
         parsed.engage = source["engage"];
-        parsed.comparator = parseComparator(source["comparator"]);
+        const char *comparator = source["comparator"];
+        if (comparator != nullptr && strcasecmp(comparator, "above") != 0 &&
+            strcasecmp(comparator, "below") != 0) {
+            // rules.py rejects an unknown comparator outright. Silently reading it
+            // as `above` would turn a typo into a rule that watches for the
+            // opposite condition, which is how an overcharge diverter ends up
+            // diverting at night.
+            snprintf(error, errorSize, "rule %s: %s comparator must be above or below, got %s",
+                     rule->key, parsed.registerKey, comparator);
+            return false;
+        }
+        parsed.comparator = parseComparator(comparator);
         // Missing release stays NaN so the default hysteresis band applies,
         // exactly like release=None in rules.py.
         parsed.release = source["release"].is<float>() || source["release"].is<int>()
@@ -108,9 +136,16 @@ static bool parseRule(JsonObject data, Rule *rule, char *error, size_t errorSize
 
     if (data["debounce"].is<float>() || data["debounce"].is<int>()) {
         const float seconds = data["debounce"];
+        if (seconds < 0) {
+            snprintf(error, errorSize, "rule %s: debounce must be >= 0", rule->key);
+            return false;
+        }
         rule->debounceMs = seconds > 0 ? (uint32_t)(seconds * 1000.0f) : 0;
     }
-    rule->onStale = parseStale(data["on_stale"]);
+    if (!parseStaleChecked(data["on_stale"], &rule->onStale)) {
+        snprintf(error, errorSize, "rule %s: on_stale must be off, hold or on", rule->key);
+        return false;
+    }
     if (!data["enabled"].isNull()) {
         rule->enabled = data["enabled"];
     }
@@ -182,7 +217,6 @@ static void mergeRuntimeState(Config &config) {
 
 bool Config::load(Config *configPtr) {
     Config &config = *configPtr;
-    const bool ok = true;
 
     if (!LittleFS.begin()) {
         snprintf(config.error, sizeof(config.error),
@@ -203,7 +237,11 @@ bool Config::load(Config *configPtr) {
         config.usingDefaults = true;
         return false;
     }
-    StaticJsonDocument<8192> doc;
+    // Heap, not stack: 8 kB of document on an ESP8266 whose Arduino loop stack is
+    // 4 kB by default is how a config load becomes a watchdog reset. One
+    // allocation at boot is not the churn the discovery publisher avoids by
+    // reusing one static document per entity.
+    DynamicJsonDocument doc(8192);
     const DeserializationError err = deserializeJson(doc, file);
     file.close();
     if (err) {
@@ -280,21 +318,98 @@ bool Config::load(Config *configPtr) {
     }
 
     // A rule that names a relay this device does not have is a typo that would
-    // otherwise be invisible: the rule would evaluate and drive nothing.
-    for (uint8_t r = 0; r < config.ruleCount; r++) {
-        bool found = false;
-        for (uint8_t i = 0; i < config.relayCount; i++) {
-            found = found || strcmp(config.rules[r].output, config.relays[i].key) == 0;
-        }
-        if (!found) {
-            snprintf(config.error, sizeof(config.error), "rule %s drives unknown output %s",
-                     config.rules[r].key, config.rules[r].output);
+    // otherwise be invisible: the rule would evaluate and drive nothing. That
+    // check, and every other cross-field check, lives in validate() because it
+    // has to run *after* mergeRuntimeState as well: a hand-edited state.json can
+    // move a set point but never add a relay, and the merged config is the one
+    // that gets driven.
+    mergeRuntimeState(config);
+    return validate(config);
+}
+
+// Characters that are legal in one MQTT topic segment, mirroring _SAFE_KEY in
+// rules.py. A key with anything else in it produces a discovery topic HA will
+// not accept and a command topic this firmware cannot subscribe to.
+static bool safeTopicKey(const char *key) {
+    if (*key == '\0') {
+        return false;
+    }
+    for (const char *it = key; *it != '\0'; ++it) {
+        const bool ok = (*it >= 'A' && *it <= 'Z') || (*it >= 'a' && *it <= 'z') ||
+                        (*it >= '0' && *it <= '9') || *it == '_' || *it == '-';
+        if (!ok) {
             return false;
         }
     }
+    return true;
+}
 
-    mergeRuntimeState(config);
-    return ok;
+bool Config::validate(Config &config) {
+    for (uint8_t i = 0; i < config.relayCount; i++) {
+        if (!safeTopicKey(config.relays[i].key)) {
+            snprintf(config.error, sizeof(config.error),
+                     "relay key %s may only contain letters, digits, underscore and hyphen",
+                     config.relays[i].key);
+            return false;
+        }
+        for (uint8_t j = 0; j < i; j++) {
+            if (strcmp(config.relays[i].key, config.relays[j].key) == 0) {
+                snprintf(config.error, sizeof(config.error), "duplicate relay key %s",
+                         config.relays[i].key);
+                return false;
+            }
+            // Two relays on one GPIO would fight every poll: the last write wins
+            // and both switch entities lie about the coil.
+            if (config.relays[i].pin == config.relays[j].pin) {
+                snprintf(config.error, sizeof(config.error),
+                         "relays %s and %s are both on GPIO%u", config.relays[j].key,
+                         config.relays[i].key, (unsigned)config.relays[i].pin);
+                return false;
+            }
+        }
+    }
+
+    for (uint8_t r = 0; r < config.ruleCount; r++) {
+        const Rule &rule = config.rules[r];
+        if (!safeTopicKey(rule.key) || !safeTopicKey(rule.output)) {
+            snprintf(config.error, sizeof(config.error),
+                     "rule key/output %s may only contain letters, digits, underscore and hyphen",
+                     rule.key[0] != '\0' ? rule.key : rule.output);
+            return false;
+        }
+        bool found = false;
+        for (uint8_t i = 0; i < config.relayCount; i++) {
+            found = found || strcmp(rule.output, config.relays[i].key) == 0;
+        }
+        if (!found) {
+            snprintf(config.error, sizeof(config.error), "rule %s drives unknown output %s",
+                     rule.key, rule.output);
+            return false;
+        }
+        for (uint8_t s = 0; s < rule.sourceCount; s++) {
+            const RuleSource &source = rule.sources[s];
+            // Same bounds rules.py enforces: an inverted range makes the HA number
+            // entity uneditable, and step <= 0 makes it unusable.
+            if (!(source.maximum > source.minimum)) {
+                snprintf(config.error, sizeof(config.error),
+                         "rule %s: %s maximum must be above minimum", rule.key,
+                         source.registerKey);
+                return false;
+            }
+            if (!(source.step > 0.0f)) {
+                snprintf(config.error, sizeof(config.error), "rule %s: %s step must be > 0",
+                         rule.key, source.registerKey);
+                return false;
+            }
+            if (!safeTopicKey(source.registerKey)) {
+                snprintf(config.error, sizeof(config.error),
+                         "rule %s: register %s may not contain a dot or other topic separator",
+                         rule.key, source.registerKey);
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 bool Config::persistRuntimeState(const Config &config) {

@@ -462,7 +462,7 @@ def test_published_set_points_show_the_effective_release() -> None:
     values = rule_config_values(eng)
     assert values["rule.booster.battery_voltage.engage"] == 11.8
     assert values["rule.booster.battery_voltage.release"] == pytest.approx(12.1)
-    assert values["rule.booster.booster.enabled"] == 1
+    assert values["rule.booster.booster.enabled"] == "ON"
 
 
 def test_engine_reports_what_it_watches() -> None:

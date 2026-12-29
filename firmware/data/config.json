@@ -38,7 +38,7 @@
       "mux": 1,
       "fsr": 4.096,
       "ratio": 5.0,
-      "bias": 3.3,
+      "bias": -13.2,
       "common_positive": true
     }
   ],

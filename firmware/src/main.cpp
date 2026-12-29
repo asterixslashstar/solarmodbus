@@ -12,7 +12,6 @@
 // through a blind spell has to say so with on_stale: hold.
 #include <Arduino.h>
 #include <PubSubClient.h>
-#include <SPI.h>
 #include <Wire.h>
 #include <ESP8266WiFi.h>
 #include <WiFiClient.h>
@@ -48,6 +47,10 @@ static uint32_t lastBrokerPingMs = 0;
 static uint32_t lastPollMs = 0;
 static uint32_t lastWifiAttemptMs = 0;
 static uint8_t consecutiveSweepFailures = 0;
+// What was last written to the device availability topic: -1 nothing, 0
+// offline, 1 online. Transitions only, like DeviceRuntime.published_availability
+// on the host, so a poll that changes nothing does not cost a retained publish.
+static int8_t publishedDeviceAvailability = -1;
 
 // --- small helpers -----------------------------------------------------------
 
@@ -72,6 +75,11 @@ static void publishFloat(const char *topic, float value, bool retained) {
 }
 
 static void publishAvailability(bool online) {
+    const int8_t desired = online ? 1 : 0;
+    if (publishedDeviceAvailability == desired) {
+        return;
+    }
+    publishedDeviceAvailability = desired;
     char topic[128];
     topicAvailability(cfg, topic, sizeof(topic));
     publishText(topic, online ? Discovery::ONLINE : Discovery::OFFLINE, true);
@@ -136,6 +144,23 @@ static void applyProfileDefaults() {
 }
 
 // --- reading -----------------------------------------------------------------
+
+// Exponential backoff after repeated failures, capped at 5 minutes, exactly like
+// DeviceRuntime.backoff_interval on the host: a device that has stopped answering
+// is polled less often, not hammered. The floor still applies, so a backed-off
+// Rover never gets polled faster than its own map allows.
+static uint32_t pollIntervalMs() {
+    uint32_t interval = cfg.pollIntervalMs;
+    const uint8_t failures = consecutiveSweepFailures;
+    if (failures == 0) {
+        return interval;
+    }
+    for (uint8_t i = 0; i < failures && i < 6; i++) {
+        interval *= 2;
+    }
+    const uint32_t cap = 300000UL;
+    return interval > cap ? cap : interval;
+}
 
 // Reads one sweep into `readings`. The ADC path synthesises the same register
 // keys a Modbus driver would, so the rules and the HA entities do not care which
@@ -211,18 +236,18 @@ static uint8_t readSweep(Reading *readings, uint8_t capacity) {
         // -(Voc - Vbatt), so sample a burst and infer the charge stage. The
         // burst has to watch the PV- channel, not whichever one happens to be
         // first in the config.
-        uint8_t pvMux = 0;
+        uint8_t pvIndex = 0;
         bool havePv = false;
         for (uint8_t i = 0; i < cfg.channelCount; i++) {
             if (cfg.channels[i].commonPositive) {
-                pvMux = cfg.channels[i].mux;
+                pvIndex = i;
                 havePv = true;
                 break;
             }
         }
         if (havePv) {
             uint8_t stage = 0;
-            const uint8_t duty = adc.pwmBurst(adcAddress, pvMux, 80, &stage);
+            const uint8_t duty = adc.pwmBurst(adcAddress, cfg.channels[pvIndex], 80, &stage);
             if (count < capacity) {
                 readings[count].key = KEY_PWM_DUTY;
                 readings[count].value = duty;
@@ -236,11 +261,17 @@ static uint8_t readSweep(Reading *readings, uint8_t capacity) {
         }
     }
 
-    deviceOnline = any;
-    if (!any) {
-        consecutiveSweepFailures++;
-    } else {
+    // Same three-failure floor as the Modbus path: one failed I2C read must not
+    // mark a working instrument offline and trip the failsafe. A partial sweep
+    // (any channel read) counts as healthy.
+    if (any) {
         consecutiveSweepFailures = 0;
+        deviceOnline = true;
+    } else {
+        consecutiveSweepFailures++;
+        if (consecutiveSweepFailures >= 3) {
+            deviceOnline = false;
+        }
     }
     return count;
 }
@@ -265,7 +296,10 @@ static void publishRuleStatus() {
     for (uint8_t r = 0; r < cfg.ruleCount; r++) {
         RuleEngine::statusPath(cfg.rules[r], path, sizeof(path));
         topicState(cfg, path, topic, sizeof(topic));
-        publishText(topic, cfg.rules[r].reason[0] ? cfg.rules[r].reason : "-", true);
+        // The reason verbatim, including empty. The host publishes "" for a rule
+        // with no reason; inventing a "-" here would be a third state HA has to
+        // special-case.
+        publishText(topic, cfg.rules[r].reason, true);
     }
 }
 
@@ -345,9 +379,10 @@ static bool applyRuleCommand(const char *key, const char *payload) {
         if (changed) {
             // Re-publish the number entities so HA shows the real min/max/step,
             // then persist: a reboot must not silently revert a threshold
-            // someone tuned last week.
+            // someone tuned last week. Only the rule entities move - the sensors
+            // and switches are untouched by a threshold edit.
             publishRuleValues();
-            Discovery().publish(cfg, resolved, profile, &mqtt);
+            Discovery().publishRules(cfg, resolved, profile, &mqtt);
             Config::persistRuntimeState(cfg);
         }
         return true;
@@ -441,6 +476,12 @@ static bool ensureMqtt() {
         snprintf(filter, sizeof(filter), "%s/%s/set/+", cfg.mqtt.root, cfg.deviceId);
     }
     mqtt.subscribe(filter, 1);
+    // The will only says what happens when this connection dies; it says nothing
+    // about the connection being alive. Without this publish, the retained
+    // `offline` from the previous drop stays in the broker forever and every
+    // entity of every device sits unavailable after the first reconnect. Mirrors
+    // set_process_availability(True) in poller.start.
+    publishText(willTopic, Discovery::ONLINE, true);
     Serial.println("mqtt connected");
     return true;
 }
@@ -460,7 +501,17 @@ void setup() {
     logKeyValue("device_id", cfg.deviceId);
     logKeyValue("device_type", deviceTypeName(cfg.deviceType));
 
-    relays.begin(cfg);
+    // A file that is missing or unparseable still leaves a working device on
+    // defaults, which is what usingDefaults means. A file that parsed but failed
+    // validation is different: it names two relays on one GPIO, or a rule that
+    // drives nothing. Starting those outputs is a hardware fault, so the relays
+    // stay uninitialised and the device publishes availability only.
+    const bool relaysSafe = ok || cfg.usingDefaults;
+    if (!relaysSafe) {
+        Serial.println("config invalid: relay outputs left disabled. Fix config.json and reboot.");
+    } else {
+        relays.begin(cfg);
+    }
     resolveDeviceType();
     logKeyValue("resolved", deviceTypeName(resolved));
 
@@ -502,6 +553,9 @@ void loop() {
     if (ensureMqtt()) {
         if (!brokerOnline) {
             brokerOnline = true;
+            // A broker restart clears retained messages, so the next
+            // availability publish has to go out even if the state never changed.
+            publishedDeviceAvailability = -1;
             Serial.println("broker back");
             publishAvailability(deviceOnline);
         }
@@ -520,7 +574,7 @@ void loop() {
         cfg.mqtt.failsafeAfterSeconds == 0 ||
         (brokerOnline && now - lastBrokerPingMs < (uint32_t)cfg.mqtt.failsafeAfterSeconds * 1000UL);
 
-    if (now - lastPollMs < cfg.pollIntervalMs) {
+    if (now - lastPollMs < pollIntervalMs()) {
         // Debounce windows are measured on the clock, so a verdict can mature
         // between polls. settle() is what applies it.
         for (uint8_t r = 0; r < cfg.ruleCount; r++) {

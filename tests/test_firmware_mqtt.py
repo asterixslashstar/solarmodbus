@@ -97,6 +97,27 @@ def test_availability_pairs_match() -> None:
     assert '"payload_available"' in source and '"payload_not_available"' in source
 
 
+def test_firmware_brings_both_availability_topics_online() -> None:
+    """A retained LWT is not a claim of life.
+
+    The device topic is written by ``publishAvailability`` and the process topic
+    is the last will, so the firmware has to publish ``online`` there after each
+    connect or the retained ``offline`` from the previous drop keeps every entity
+    unavailable forever. Both are transitions only, like the host's
+    ``DeviceRuntime.published_availability``.
+    """
+    main = (REPO / "firmware" / "src" / "main.cpp").read_text()
+    connect = main[main.index("static bool ensureMqtt()") :]
+    connect = connect[: connect.index("\n}\n")]
+    # The will is registered on the process topic and `online` follows the connect.
+    assert "Discovery::OFFLINE)) {" in connect, "no last will on the process topic"
+    assert connect.index("mqtt.connect(") < connect.index(
+        "publishText(willTopic, Discovery::ONLINE, true)"
+    ), "process availability is not published after connecting"
+    # Device availability is written on transitions only, not every poll.
+    assert "publishedDeviceAvailability == desired" in main
+
+
 def test_sensor_payload_keys_match() -> None:
     mqtt = settings()
     config = device()
@@ -147,14 +168,27 @@ def test_rule_set_point_payloads_match() -> None:
 
 
 def test_rule_mqtt_paths_are_the_same_dotted_keys() -> None:
-    """rule.<rule>.<register>.<field> on both sides, one topic segment each."""
+    """rule.<rule>.<register>.<field> on both sides, one topic segment each.
+
+    The dotted key survives in the state and command topics. In the *discovery*
+    topic it is flattened to dashes, because HA's discovery matcher rejects dots
+    in the object id (see test_discovery_topics_are_legal_ha_topics).
+    """
     mqtt = settings()
     config = device()
     paths = {topic.split("/")[3] for topic, _ in rule_entries(config, mqtt)}
-    assert "rule.inverter.battery_voltage.engage" in paths
-    assert "rule.inverter.battery_voltage.release" in paths
-    assert "rule.inverter.inverter.enabled" in paths
-    assert "rule.inverter.status" in paths
+    assert "rule-inverter-battery_voltage-engage" in paths
+    assert "rule-inverter-battery_voltage-release" in paths
+    assert "rule-inverter-inverter-enabled" in paths
+    assert "rule-inverter-status" in paths
+    # The dotted key is what the payload names, and it is unchanged.
+    entries = dict(rule_entries(config, mqtt))
+    state = entries[
+        mqtt.config_topic(config.device_id, "number", "rule.inverter.battery_voltage.engage")
+    ]
+    assert state["state_topic"] == "solar/solar1/state/rule.inverter.battery_voltage.engage"
+    assert state["command_topic"] == "solar/solar1/set/tok/rule.inverter.battery_voltage.engage"
+    assert state["unique_id"] == "solar1-rule.inverter.battery_voltage.engage"
 
     source = firmware_source()
     assert '"rule.%s.%s.%s"' in source
