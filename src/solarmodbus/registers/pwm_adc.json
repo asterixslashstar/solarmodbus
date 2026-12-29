@@ -1,0 +1,74 @@
+{
+  "id": "pwm_adc",
+  "manufacturer": "Generic",
+  "model": "PWM charge controller via external ADC",
+  "serial": {
+    "baudrate": 9600,
+    "bytesize": 8,
+    "parity": "N",
+    "stopbits": 1,
+    "timeout": 1.0,
+    "slave": 1
+  },
+  "blocks": [
+    { "start": "0x2000", "count": 6, "function": 3 }
+  ],
+  "probe_registers": ["0x2000"],
+  "min_poll_interval": 1.0,
+  "notes": "A virtual register file, not a hardware map. A cheap PWM controller has no serial port, so the ADC bridge (ADS1115 or INA226 on an MCU) presents its measurements as holding registers at these addresses. Nothing here is a transcription of anyone's datasheet: the addresses are a convention this project chose, and every row is unverified by definition. The same keys are what the ESP8266 firmware publishes over MQTT, so Home Assistant entities and voltage rules are identical whichever transport produced the number. Panel voltage on a common-positive controller is computed as V_batt - V_PV- because PV- goes to about -(Voc - Vbatt) when the PWM MOSFET is off. pwm_duty comes from sampling a 50-100 ms burst, since one instantaneous read bounces between 0 V and -(Voc - Vbatt); duty infers charge_stage (0 night/idle, 1 absorption/float, 2 bulk).",
+  "registers": [
+    {
+      "key": "battery_voltage",
+      "address": "0x2000",
+      "scale": 100,
+      "unit": "V",
+      "device_class": "voltage",
+      "unverified": true,
+      "note": "Divider sized for the system voltage, read on an external 16-bit ADC. The ESP's own ADC is not used: 1 V full-scale, 11-bit, non-linear near the rails."
+    },
+    {
+      "key": "panel_voltage",
+      "address": "0x2001",
+      "scale": 100,
+      "unit": "V",
+      "device_class": "voltage",
+      "unverified": true,
+      "note": "Common-positive controller: computed as V_batt - V_PV-, with the divider bottom biased to 3.3 V so the ADC pin stays in range."
+    },
+    {
+      "key": "battery_current",
+      "address": "0x2002",
+      "scale": 100,
+      "unit": "A",
+      "device_class": "current",
+      "signed": true,
+      "unverified": true,
+      "note": "Only present with an INA226 and a shunt. Sign convention is the bridge's, not the controller's - confirm on the bench."
+    },
+    {
+      "key": "shunt_voltage_mv",
+      "address": "0x2003",
+      "scale": 1,
+      "unit": "mV",
+      "device_class": "voltage",
+      "signed": true,
+      "unverified": true,
+      "note": "Raw INA226 shunt reading, kept because it is the quantity a calibration actually measures."
+    },
+    {
+      "key": "pwm_duty",
+      "address": "0x2004",
+      "scale": 1,
+      "unit": "%",
+      "unverified": true,
+      "note": "Fraction of the burst window the MOSFET was on. No device_class: it is a percentage of time, not a measurement of a physical quantity."
+    },
+    {
+      "key": "charge_stage",
+      "address": "0x2005",
+      "scale": 1,
+      "unverified": true,
+      "note": "Inferred from duty: 0 night/idle, 1 absorption/float (pulsing), 2 bulk (continuously on). Inference, not a reading - a controller holding a steady float without pulsing looks like bulk."
+    }
+  ]
+}

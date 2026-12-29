@@ -22,13 +22,17 @@ from .midnite_classic import SPEC as MIDNITE_SPEC
 from .midnite_classic import midnite_classic
 from .powmr import SPEC as POWMR_SPEC
 from .powmr import powmr_hvm
+from .pwm_adc import SPEC as PWM_ADC_SPEC
+from .pwm_adc import pwm_adc
 from .renogy_rover import SPEC as RENOGY_SPEC
 from .renogy_rover import renogy_rover
 
-__all__ = ["builtin_specs", "midnite_classic", "powmr_hvm", "renogy_rover"]
+__all__ = ["builtin_specs", "midnite_classic", "powmr_hvm", "pwm_adc", "renogy_rover"]
 
 
 def builtin_specs() -> Iterator[DriverSpec]:
     yield RENOGY_SPEC
     yield POWMR_SPEC
     yield MIDNITE_SPEC
+    # Virtual map: an ADC bridge's register file, not a hardware layout.
+    yield PWM_ADC_SPEC

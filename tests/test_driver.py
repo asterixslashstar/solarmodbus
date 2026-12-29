@@ -18,7 +18,7 @@ from solarmodbus.driver import (
     spec_from_dict,
     spec_to_dict,
 )
-from solarmodbus.drivers import builtin_specs
+from solarmodbus.drivers import builtin_specs, pwm_adc
 
 
 def test_parse_address_accepts_hex_and_decimal():
@@ -224,3 +224,43 @@ def test_pair_high_word_outside_blocks_gets_its_own_block():
         }
     )
     assert [(b.start, b.count) for b in spec.read_plan()] == [(4100, 1), (4101, 1)]
+
+
+def test_pwm_adc_map_is_a_virtual_register_file():
+    """The ADC bridge's map must stay a plain map, not a special case.
+
+    The whole reason a cheap PWM controller needs no new code path is that its
+    measurements arrive as ordinary holding registers. If the block ever moves
+    into a real device's address range, or a control (a writable register) shows
+    up, that design has quietly broken.
+    """
+    spec = pwm_adc()
+    assert list(spec.blocks) == [RegisterBlock(start=0x2000, count=6)]
+    assert not spec.controls, "an ADC bridge has nothing to write back"
+    assert all(r.unverified for r in spec.registers), (
+        "a virtual map is a convention, not a measurement; every row is unverified"
+    )
+    assert {r.key for r in spec.registers} == {
+        "battery_voltage",
+        "panel_voltage",
+        "battery_current",
+        "shunt_voltage_mv",
+        "pwm_duty",
+        "charge_stage",
+    }
+    # The bridge scales to integers like every other map, so a wrong scale is a
+    # wrong number rather than a wrong type.
+    assert spec.register_map["battery_voltage"].scale == 100
+    assert spec.register_map["battery_current"].signed
+
+
+def test_pwm_adc_does_not_collide_with_a_real_map():
+    """Virtual addresses must not sit inside any shipped hardware map's blocks."""
+    virtual = {b.start: b.count for b in pwm_adc().blocks}
+    for spec in builtin_specs():
+        if spec.driver_id == "pwm_adc":
+            continue
+        for block in spec.blocks:
+            for start, count in virtual.items():
+                overlap = block.start < start + count and start < block.start + block.count
+                assert not overlap, f"pwm_adc block {start:#06x} collides with {spec.driver_id}"
