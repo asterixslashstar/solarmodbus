@@ -11,3 +11,8 @@ dist/
 config.yaml
 *.local.yaml
 .DS_Store
+
+# PlatformIO build output and downloaded libraries.
+.pio/
+firmware/.pio/
+firmware/data/state.json

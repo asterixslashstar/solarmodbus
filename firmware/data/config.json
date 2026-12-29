@@ -1,0 +1,85 @@
+{
+  "device_id": "solar1",
+  "name": "Rover 20A",
+  "device_type": "auto",
+  "poll_interval": 10000,
+
+  "wifi": {
+    "ssid": "CHANGE-ME",
+    "password": "CHANGE-ME"
+  },
+
+  "mqtt": {
+    "host": "192.168.1.10",
+    "port": 1883,
+    "username": "solarbridge",
+    "password": "CHANGE-ME",
+    "topic_root": "solar",
+    "discovery_prefix": "homeassistant",
+    "command_token": "CHANGE-ME-long-random",
+    "failsafe_after": 0
+  },
+
+  "serial": {
+    "baudrate": 0,
+    "slave": 0
+  },
+
+  "channels": [
+    {
+      "key": "battery_voltage",
+      "mux": 0,
+      "fsr": 4.096,
+      "ratio": 5.0,
+      "bias": 0.0
+    },
+    {
+      "key": "panel_voltage",
+      "mux": 1,
+      "fsr": 4.096,
+      "ratio": 5.0,
+      "bias": 3.3,
+      "common_positive": true
+    }
+  ],
+
+  "relays": [
+    {
+      "key": "inverter",
+      "pin": 0,
+      "active_low": true,
+      "safe_state": false,
+      "initial_state": false
+    }
+  ],
+
+  "rules": [
+    {
+      "key": "inverter",
+      "output": "inverter",
+      "sources": [
+        {
+          "register": "battery_voltage",
+          "engage": 12.6,
+          "release": 12.0,
+          "comparator": "above",
+          "minimum": 10.0,
+          "maximum": 30.0,
+          "step": 0.1
+        },
+        {
+          "register": "panel_voltage",
+          "engage": 15.0,
+          "release": 13.0,
+          "comparator": "above",
+          "minimum": 0.0,
+          "maximum": 60.0,
+          "step": 0.1
+        }
+      ],
+      "debounce": 10,
+      "on_stale": "off",
+      "enabled": true
+    }
+  ]
+}
